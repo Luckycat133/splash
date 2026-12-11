@@ -255,6 +255,7 @@ ENGINE_INSTRUMENTED_ANE_OBJECT := $(ENGINE_BUILD)/ane/ProgramInstrumented.o
 # the same way.
 ENGINE_INSTRUMENTED_RUNTIME_OBJECT := $(ENGINE_BUILD)/model/RuntimeInstrumented.o
 ENGINE_CPP_SOURCES := \
+	runtime/model/LoRA.cpp \
 	runtime/ops/AneFfn.cpp \
 	runtime/ops/AneFfnCalibration.cpp \
 	runtime/ops/AneFfnMeasurement.cpp \
@@ -267,6 +268,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/GDN.cpp \
 	runtime/ops/InklingVision.cpp \
 	runtime/ops/Linear.cpp \
+	runtime/ops/LoRA.cpp \
 	runtime/ops/LinearGguf.cpp \
 	runtime/ops/KernelSelection.cpp \
 	runtime/ops/MoE.cpp \

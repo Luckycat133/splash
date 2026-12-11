@@ -117,6 +117,9 @@ reported by the API. Omit `--draft-model` to use the family's draft from the
 Hub cache, or add `--mmproj /models/mmproj-BF16.gguf` for a GGUF's vision.
 See [local model files](docs/models.md#local-model-files) for details.
 
+This private fork also supports [native Qwen4 LoRA and opt-in Burst](docs/lora-burst.md)
+(`1.7.8+lora-burst.1`).
+
 ## Settings
 
 Memory and context are sized automatically, up to the model's native context

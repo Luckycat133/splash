@@ -1,4 +1,5 @@
 #import "MetalBackend.hpp"
+#include "metal/LoRAKernels.hpp"
 #include "AwakeClock.hpp"
 #include "CommandWatchdog.hpp"
 #include "Residency.hpp"
@@ -331,6 +332,19 @@ id<MTLLibrary> loadLibrary(id<MTLDevice> device, const std::string &metallibPath
             errorDescription(error));
     }
     return library;
+}
+
+id<MTLLibrary> lowRankLibrary(id<MTLDevice> device) {
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion4_0;
+    options.mathMode = MTLMathModeSafe;
+    options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    NSError *error = nil;
+    id<MTLLibrary> result = [device newLibraryWithSource:checkedNSString(kLowRankSource, "LoRA source")
+                                               options:options error:&error];
+    if (!result)
+        throw MetalBackendError("unable to compile factorized LoRA kernels: " + errorDescription(error));
+    return result;
 }
 
 // The pipeline of function `name` of `source` at these function constants,
@@ -1368,6 +1382,7 @@ struct MetalBackend::Impl {
     // Allocations hold it weakly: they may outlive the backend.
     std::shared_ptr<Residency> residency;
     __strong id<MTLLibrary> library = nil;
+    __strong id<MTLLibrary> supplementalLowRank = nil;
     // Looked up for every dispatch when its command is prepared, which the
     // GPU may be waiting for; a hit allocates nothing. Used only by the
     // submitting thread.
@@ -1472,6 +1487,18 @@ struct MetalBackend::Impl {
         std::vector<Creation> creations(keys.size());
         Creation *created = creations.data();
         const PipelineKeyView *requested = keys.data();
+        std::vector<id<MTLLibrary>> sources;
+        sources.reserve(keys.size());
+        for (const PipelineKeyView &key : keys) {
+            id<MTLLibrary> source = library;
+            if ((key.name == "lora_down" || key.name == "lora_add") &&
+                ![library newFunctionWithName:checkedNSString(key.name, "LoRA kernel")]) {
+                if (!supplementalLowRank) supplementalLowRank = lowRankLibrary(device);
+                source = supplementalLowRank;
+            }
+            sources.push_back(source);
+        }
+        const auto *libraries = sources.data();
 #ifdef SPLASH_BACKEND_INSTRUMENTATION
         const bool staged = stagedExpertTiles;
 #else
@@ -1485,7 +1512,7 @@ struct MetalBackend::Impl {
                 @autoreleasepool {
                     const auto started = AwakeClock::now();
                     try {
-                        created[index].pipeline = createPipeline(device, library, requested[index].name,
+                        created[index].pipeline = createPipeline(device, libraries[index], requested[index].name,
                                                                  requested[index].constants, staged);
                     } catch (...) {
                         created[index].failure = std::current_exception();

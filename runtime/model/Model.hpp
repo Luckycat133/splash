@@ -861,6 +861,17 @@ struct ModelTelemetry final {
   // budget's acceptance (--verify-rows auto): the rows of the steps they
   // choose, rather than every row of a draft's block a lane.
   bool verifyBudget = false;
+  // Lookup-only verify blocks skip the neural draft, never target checking.
+  bool burstEdit = false;
+  uint64_t burstCycles = 0;
+  uint64_t burstProposedTokens = 0;
+  uint64_t burstAcceptedTokens = 0;
+  uint64_t burstRejectedCycles = 0;
+  bool loraApplied = false;
+  uint32_t loraModules = 0, loraRank = 0;
+  float loraScale = 0.0F;
+  uint64_t loraBytes = 0;
+  std::string loraPath, loraWeightsDigest;
   double lastConstrainedTargetForwardGpuSeconds = 0.0;
   double totalConstrainedTargetForwardGpuSeconds = 0.0;
   double lastConstrainedMaskWaitSeconds = 0.0;

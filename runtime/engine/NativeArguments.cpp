@@ -104,10 +104,12 @@ std::filesystem::path requireModelRoot(std::string_view argument) {
 // The model `root` holds (model::inspectModelRoot), with its loop adapter
 // (model::withLoopAdapter), whose refusal is the root's.
 model::ModelDescriptor inspectModel(const std::filesystem::path &root,
-                                    const std::optional<std::filesystem::path> &loopAdapter) {
+                                    const std::optional<std::filesystem::path> &loopAdapter,
+                                    const std::optional<std::filesystem::path> &loraAdapter) {
   try {
     model::ModelDescriptor model = model::inspectModelRoot(root);
-    return loopAdapter ? model::withLoopAdapter(std::move(model), *loopAdapter) : model;
+    if (loopAdapter) model = model::withLoopAdapter(std::move(model), *loopAdapter);
+    return loraAdapter ? model::withLoraAdapter(std::move(model), *loraAdapter) : model;
   } catch (const std::exception &error) {
     throw ModelRootError(error.what());
   }
@@ -122,6 +124,7 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
   // Read once the model's own context is known.
   std::optional<std::string_view> relaunchContext;
   std::optional<std::filesystem::path> loopAdapter;
+  std::optional<std::filesystem::path> loraAdapter;
   int next = 5;
   if (next < argc && !std::string_view(argv[next]).starts_with("--")) {
     const std::string_view quota(argv[next++]);
@@ -205,6 +208,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "auto" && value != "all")
         throw UsageError("--verify-rows requires auto or all");
       result.verifyRows = value == "all" ? model::VerifyRows::All : model::VerifyRows::Auto;
+    } else if (option == "--burst-edit") {
+      if (value != "on" && value != "off")
+        throw UsageError("--burst-edit requires on or off");
+      result.burstEdit = value == "on";
     } else if (option == "--max-concurrent-requests") {
       if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
         throw UsageError("--max-concurrent-requests requires an integer in [1, " +
@@ -213,6 +220,8 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       relaunchContext = value;
     } else if (option == "--loop-adapter") {
       loopAdapter = std::filesystem::absolute(std::filesystem::path(value));
+    } else if (option == "--lora-adapter") {
+      loraAdapter = std::filesystem::absolute(std::filesystem::path(value));
     } else {
       throw UsageError("unexpected argument " + std::string(option));
     }
@@ -227,7 +236,7 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
   if (!result.cacheRoot.empty() && !result.persistentCache)
     throw UsageError("--cache-dir requires --persistent-cache on");
   result.modelRoot = requireModelRoot(argv[2]);
-  model::ModelDescriptor inspected = inspectModel(result.modelRoot, loopAdapter);
+  model::ModelDescriptor inspected = inspectModel(result.modelRoot, loopAdapter, loraAdapter);
   result.maxContext = parseMaxContext(argv[3]);
   try {
     result.model = model::servedFor(std::move(inspected), result.maxContext);

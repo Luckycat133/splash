@@ -259,6 +259,7 @@ struct LinearScratch final {
   // The bf16 input rows a rotated projection's quantized segments read
   // (ProjectionShape::rotated), sized by scratchSize(shape, rows).rotated.
   metal::MetalBuffer rotated{};
+  metal::MetalBuffer lowRank{};
 };
 // One layer's SwiGLU projections: down(silu(gate x) * up x).
 struct SwiGluProjections final {
@@ -273,7 +274,7 @@ struct PrefillFfnBuffers final {
   LinearScratch scratch;
 };
 struct LinearScratchSize final {
-  uint64_t input = 0, sums = 0, partials = 0, counters = 0, rotated = 0;
+  uint64_t input = 0, sums = 0, partials = 0, counters = 0, rotated = 0, lowRank = 0;
   // Grows each field to hold `other`'s too.
   LinearScratchSize &include(const LinearScratchSize &other) noexcept {
     input = std::max(input, other.input);
@@ -281,6 +282,7 @@ struct LinearScratchSize final {
     partials = std::max(partials, other.partials);
     counters = std::max(counters, other.counters);
     rotated = std::max(rotated, other.rotated);
+    lowRank = std::max(lowRank, other.lowRank);
     return *this;
   }
 };

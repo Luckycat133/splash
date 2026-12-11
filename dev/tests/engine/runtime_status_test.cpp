@@ -434,11 +434,36 @@ void testCleanRuntimeStatus(const char *goldenPath) {
                           "\"prefill\":{\"last_gpu_ms\":0,\"last_wall_ms\":0,"
                           "\"total_gpu_ms\":0,\"total_wall_ms\":0},"
                           "\"decode\":{\"last_gpu_ms\":0,\"last_wall_ms\":0,"
-                          "\"total_gpu_ms\":0,\"total_wall_ms\":0}}") !=
+                          "\"total_gpu_ms\":0,\"total_wall_ms\":0},"
+                          "\"burst\":{\"enabled\":false,\"cycles\":0,\"proposed_tokens\":0,"
+                          "\"accepted_tokens\":0,\"rejected_cycles\":0},"
+                          "\"lora\":{\"applied\":false,\"modules\":0,\"rank\":0,\"scale\":0,"
+                          "\"bytes\":0,\"path\":\"\",\"weights_sha256\":\"\"}}") !=
               std::string::npos,
           "status invented model timings from request metrics");
   require(unmeasured.find("\"verify_rows\":\"all\"") != std::string::npos,
           "status lost the rows decode cycles verify");
+  StatusInputs burst = status;
+  burst.sample.telemetry.burstEdit = true;
+  burst.sample.telemetry.burstCycles = 2;
+  burst.sample.telemetry.burstProposedTokens = 30;
+  burst.sample.telemetry.burstAcceptedTokens = 26;
+  burst.sample.telemetry.burstRejectedCycles = 1;
+  require(burst.json().find("\"burst\":{\"enabled\":true,\"cycles\":2,\"proposed_tokens\":30,"
+                            "\"accepted_tokens\":26,\"rejected_cycles\":1}") != std::string::npos,
+          "status lost the lookup-only burst's measured counts");
+  StatusInputs lora = status;
+  lora.sample.telemetry.loraApplied = true;
+  lora.sample.telemetry.loraModules = 190;
+  lora.sample.telemetry.loraRank = 64;
+  lora.sample.telemetry.loraScale = 2.0F;
+  lora.sample.telemetry.loraBytes = 260058240;
+  lora.sample.telemetry.loraPath = "/accepted/adapter";
+  lora.sample.telemetry.loraWeightsDigest = std::string(64, 'a');
+  require(lora.json().find("\"lora\":{\"applied\":true,\"modules\":190,\"rank\":64,\"scale\":2,"
+                           "\"bytes\":260058240,\"path\":\"/accepted/adapter\",\"weights_sha256\":\"" +
+                           std::string(64, 'a') + "\"}") != std::string::npos,
+          "status lost the validated factorized LoRA identity and memory");
 }
 
 // Whole documents for the branches the representative one leaves out. A

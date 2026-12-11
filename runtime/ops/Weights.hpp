@@ -4,9 +4,11 @@
 #include "metal/abi/QuantFormat.h"
 
 #include <compare>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -82,6 +84,8 @@ struct ProjectionShape final {
   // The output columns its plans are selected for, those of one of the
   // tensors side by side it holds (Projection::sideBySide); 0 for its own.
   uint32_t planOutputs = 0;
+  // Largest factorized LoRA rank; one F32 intermediate is reused per part.
+  uint32_t lowRankRank = 0;
   auto operator<=>(const ProjectionShape &) const = default;
 };
 
@@ -162,6 +166,24 @@ struct BlockWeights final {
   std::vector<QuantizedSegment> segments;
 };
 
+// Exact F32 factors: down is [rank,input], up is [output,rank]. Each part
+// updates outputOffset + column * outputStride of the original projection.
+struct LowRankPart final {
+  metal::MetalBuffer down, up;
+  uint32_t rank = 0, outputSize = 0, outputOffset = 0, outputStride = 1;
+  float scale = 1.0F;
+};
+
+struct LowRankUpdate final {
+  std::vector<LowRankPart> parts;
+  [[nodiscard]] uint32_t rank() const noexcept {
+    uint32_t maximum = 0;
+    for (const auto &part : parts)
+      maximum = std::max(maximum, part.rank);
+    return maximum;
+  }
+};
+
 // A projection of outputSize x inputSize. Its segments tile its leading
 // output columns in order: each takes every input and starts where the
 // previous one ends; the columns past the last are padding. A default value
@@ -204,7 +226,8 @@ public:
             weights ? uint32_t(128 * bytes / weights) : 0,
             weights && prefillInt8Formats,
             weights && decodeInt8Formats,
-            planOutputs_};
+            planOutputs_,
+            lowRank ? lowRank->rank() : 0};
   }
 
   // Two or three projections of one input, each one unrotated tensor of one
@@ -249,6 +272,7 @@ public:
   // the bf16 plan.
   FloatOutput destination = FloatOutput::BFloat16;
   InputRotation rotation;
+  std::shared_ptr<const LowRankUpdate> lowRank;
 
 private:
   BlockWeights weights_;

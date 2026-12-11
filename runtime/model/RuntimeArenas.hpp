@@ -502,6 +502,7 @@ enum class PrefillTensor : uint32_t {
   LinearSums,
   // The rotated input of a rotated projection (ops::LinearScratch::rotated).
   LinearRotated,
+  LinearLowRank,
   // A prefill group's scratch GDN cell, which carries the state from a chunk
   // to the next when the lane's cells cannot (Runtime's prefill groups): one
   // layer's convolution and recurrent state, and the auxiliary
@@ -864,6 +865,7 @@ public:
     linearScratch_.counters =
         allocate(linearSize.counters, metal::BufferStorage::Shared, "linear-counters");
     linearScratch_.rotated = allocate(linearSize.rotated, metal::BufferStorage::Private, "linear-rotated");
+    linearScratch_.lowRank = allocate(linearSize.lowRank, metal::BufferStorage::Private, "linear-lora-rank");
     if (linearSize.counters)
       std::memset(linearScratch_.counters.contents(), 0, linearSize.counters);
     bytes_ = decodeArenaBytes(geometry_, operators);

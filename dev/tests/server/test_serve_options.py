@@ -166,6 +166,14 @@ OPTIONS = {
         {"auto": "auto", "all": "all"},
         ("", "budget", "every", "ALL"),
     ),
+    "--burst-edit": values(
+        "--burst-edit", {"off": "off", "on": "on"}, ("", "auto", "true", "ON")
+    ),
+    "--lora-adapter": values(
+        "--lora-adapter",
+        {"/srv/adapter": Path("/srv/adapter"), "~/adapter": Path.home() / "adapter"},
+        ("", " "),
+    ),
     "--ple-memory": values(
         "--ple-memory",
         {

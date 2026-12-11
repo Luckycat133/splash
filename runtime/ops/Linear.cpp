@@ -4,6 +4,7 @@
 #include "metal/abi/Gguf.h"
 #include "ops/BufferExtent.hpp"
 #include "ops/KernelSelection.hpp"
+#include "ops/LoRA.hpp"
 
 #include <algorithm>
 #include <array>
@@ -77,7 +78,7 @@ std::optional<Projection> Projection::sideBySide(std::span<const Projection *con
     const QuantizedSegment &tensor = p->blocks().segments.front();
     if (p->outputSize != first.outputSize || p->inputSize != first.inputSize || tensor.outputSize != p->outputSize ||
         tensor.formatId != lead.formatId || tensor.layout != lead.layout || p->destination != first.destination ||
-        p->rotation || p->planeInputs_ || p->planOutputs_)
+        p->rotation || p->planeInputs_ || p->planOutputs_ || p->lowRank)
       return std::nullopt;
     QuantizedSegment segment = tensor;
     segment.columnOffset = columns;
@@ -92,13 +93,14 @@ std::optional<Projection> Projection::sideBySide(std::span<const Projection *con
 
 bool Projection::takesPlaneViews() const noexcept {
   const std::vector<QuantizedSegment> &segments = weights_.segments;
-  return !planeInputs_ && segments.size() == 1 && !segments.front().isFloat() && !rotation;
+  return !planeInputs_ && segments.size() == 1 && !segments.front().isFloat() && !rotation && !lowRank;
 }
 
 // Every plane holds its rows in tiles of QUANT_TILE_ROWS rows, each tile's
 // units in order, and float rows lie in row order, so the rows of whole tiles
 // are one range of each plane.
 Projection Projection::rows(const metal::MetalBackend &backend, std::initializer_list<RowRange> ranges) const {
+  if (lowRank) throw std::invalid_argument("row views of factorized LoRA projections are unsupported");
   if (weights_.segments.size() != 1 || planeInputs_)
     throw std::invalid_argument("a view of rows takes a projection of one tensor, not a view of its inputs");
   const QuantizedSegment &tensor = weights_.segments.front();
@@ -272,6 +274,7 @@ LinearScratchSize Linear::scratchSize(ProjectionShape shape, uint32_t rows) cons
                                ? std::max({rows, stagedStorageRows(rows, true), matrixStorageRows(rows)})
                                : (rows + GGUF_PREFILL_ROWS - 1) / GGUF_PREFILL_ROWS * GGUF_PREFILL_ROWS;
   if (shape.rotated) bound.rotated = rotatedBytes(shape.inputSize, storage);
+  bound.lowRank = uint64_t{shape.lowRankRank} * rows * sizeof(float);
   // The most rows' plan, whose codes and scales the int8 prefill tile holds
   // where it takes the shape's formats.
   if (rows > kMaximumDecodeTileRows) {
@@ -296,6 +299,10 @@ PreparedInput Linear::add(metal::CommandGraph &graph, LinearBuffers b,
     throw std::invalid_argument("a gate/up plan takes a gate projection and no other plan does");
   requireLeadingInputs(selected, p);
   if (gate) requireLeadingInputs(selected, *gate);
+  if ((p.lowRank || (gate && gate->lowRank)) &&
+      (w.epilogue != LinearEpilogue::None || selected.destination() != FloatOutput::BFloat16 ||
+       n != p.outputSize || k != p.inputSize))
+    throw std::invalid_argument("factorized LoRA supports a full plain BF16 projection output only");
   const uint64_t rows = selected.storageRows();
   requireBytes(b.input, rows * k * 2, "projection input");
   requireBytes(b.output, rows * n * elementBytes(selected.destination()), "projection output");
@@ -308,6 +315,7 @@ PreparedInput Linear::add(metal::CommandGraph &graph, LinearBuffers b,
   requireBytes(b.scratch.counters, scratch.counters, "projection counters");
   if (p.rotation) requireBytes(b.scratch.rotated, rotatedBytes(k, rows), "projection rotated input");
   addGguf(graph, b, p, selected, gate);
+  addLowRank(graph, b.input, b.output, b.scratch.lowRank, p, w.rows);
   // A rotated projection's plan prepares its table, if any, from the rotated
   // rows, which no other plan reads. The int8 prefill tile leaves its codes
   // and scales of the input in the table, for a next plan over the same rows.

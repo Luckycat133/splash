@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -1076,6 +1077,11 @@ bool ModelDescriptor::valid() const noexcept {
   // A loop adapter's folder exactly with a looped target (withLoopAdapter).
   const auto *qwen4 = std::get_if<Qwen4ExpLayout>(&target);
   if (loopAdapter.has_value() != (qwen4 && qwen4->looped())) return false;
+  if (loraAdapter && (!qwen4 || qwen4->looped() || targetSource != TargetSource::Safetensors ||
+                      !loraAdapter->rank || loraAdapter->rank > 256 || !std::isfinite(loraAdapter->scale) ||
+                      !loraAdapter->moduleCount || !loraAdapter->imageBytes || loraAdapter->directory.empty() ||
+                      loraAdapter->configDigest.empty() || loraAdapter->weightsDigest.empty()))
+    return false;
   if (name.empty() || targetSource == TargetSource{} || visionSource == VisionSource{} ||
       !capabilities.vocabularySize ||
       !capabilities.maximumContextTokens ||
@@ -1131,6 +1137,7 @@ ModelDescriptor servedFor(ModelDescriptor model, uint32_t contextTokens) {
 
 ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::path &adapter) {
   @autoreleasepool {
+    if (model.loraAdapter) throw std::invalid_argument("LoRA and a layer-loop adapter cannot be combined");
     const auto *target = std::get_if<Qwen4ExpLayout>(&model.target);
     if (!target || !target->hyperConnected())
       throw std::invalid_argument("a loop adapter runs on a Qwen4 target alone");
@@ -1176,6 +1183,48 @@ ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::pa
     model.sourceIdentity = weightDigest(model.sourceIdentity + "\n" + manifestDigest + "\n" + weightsDigest);
     model.loopAdapter = adapter;
     if (!model.valid()) throw std::invalid_argument("the looped model is invalid");
+    return model;
+  }
+}
+
+ModelDescriptor withLoraAdapter(ModelDescriptor model, const std::filesystem::path &adapter) {
+  @autoreleasepool {
+    const auto *target = std::get_if<Qwen4ExpLayout>(&model.target);
+    if (!target || !target->hyperConnected() || target->looped() || model.loopAdapter || model.loraAdapter ||
+        model.targetSource != TargetSource::Safetensors)
+      throw std::invalid_argument("MLX LoRA requires an unlooped safetensors Qwen4 target without another adapter");
+    LoraAdapterInfo info;
+    info.directory = std::filesystem::canonical(adapter);
+    WeightSource configuration(info.directory / kLoraConfiguration);
+    WeightSource weights(info.directory / kLoraWeights);
+    if (weights.bytes() > uint64_t{1} << 30)
+      throw std::invalid_argument("MLX LoRA weights exceed the 1 GiB adapter bound");
+    NSDictionary *config = readObject(info.directory / kLoraConfiguration, "LoRA configuration", &info.configDigest);
+    requireEqual(requireString(config, @"fine_tune_type", "LoRA fine_tune_type"), "lora", "adapter", "LoRA type");
+    NSDictionary *parameters = requireObject(config, @"lora_parameters", "LoRA parameters");
+    info.rank = requireWhole(parameters[@"rank"], "LoRA rank");
+    const double scale = requireNumber(parameters[@"scale"], "LoRA scale").doubleValue;
+    if (!info.rank || info.rank > 256 || !std::isfinite(scale) ||
+        std::abs(scale) > std::numeric_limits<float>::max())
+      throw std::invalid_argument("LoRA needs a rank from 1 to 256 and a finite float scale");
+    info.scale = static_cast<float>(scale);
+    const SafetensorsCheckpoint checkpoint(info.directory);
+    const auto projections = loraProjectionInfo(checkpoint, *target, info.rank);
+    for (const std::string &name : checkpoint.names(""))
+      if (checkpoint.require(name).file->identity() != weights.identity())
+        throw std::invalid_argument("LoRA factors must all belong to adapters.safetensors");
+    info.moduleCount = static_cast<uint32_t>(projections.size());
+    info.imageBytes = loraImageBytes(checkpoint, *target, info.rank);
+    info.weightsDigest = fileDigest(info.directory / kLoraWeights, "LoRA weights");
+    configuration.checkUnchanged();
+    weights.checkUnchanged();
+    checkpoint.checkUnchanged();
+    info.configIdentity = configuration.identity();
+    info.weightsIdentity = weights.identity();
+    model.sourceIdentity = weightDigest(model.sourceIdentity + "\nmlx-lora-factorized-v1\n" +
+                                        info.configDigest + "\n" + info.weightsDigest);
+    model.loraAdapter = std::move(info);
+    if (!model.valid()) throw std::invalid_argument("the LoRA model is invalid");
     return model;
   }
 }

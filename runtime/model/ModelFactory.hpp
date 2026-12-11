@@ -148,6 +148,8 @@ struct RuntimeContext final {
   // The lanes its arenas hold, the most requests it runs at once, as its
   // start chose them (QwenTargetGeometry::lanes).
   uint32_t lanes = ExecutionLimits::defaultLanes;
+  // Verify high-confidence copied spans without running the draft model.
+  bool burstEdit = false;
 };
 
 // What the step costs a start's decode warmups measure follow

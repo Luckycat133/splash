@@ -365,6 +365,8 @@ def _check_port(host, port):
 def _prepare_start(args):
     """The model directory to serve, once the port is free and the model
     prepared."""
+    if getattr(args, "lora_adapter", None) is not None and args.model_dir is None:
+        raise LauncherError("--lora-adapter requires a local --model-dir")
     # Fail before downloads/builds if another service owns the selected port.
     # The HTTP server also binds before loading weights, closing the race.
     try:

@@ -269,6 +269,12 @@ def parse_chat_template_file(value):
     return Path(value).expanduser().absolute()
 
 
+def parse_local_folder(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must name a local folder")
+    return Path(value).expanduser().absolute()
+
+
 def parse_request_size(value):
     try:
         size = parse_max_memory(value)
@@ -1110,6 +1116,28 @@ SERVE_OPTIONS = (
             "which is faster but lets those outputs differ from run to run)",
         ),
         engine=EngineArgument("--verify-rows"),
+    ),
+    ServeOption(
+        "--burst-edit",
+        "requests",
+        dict(
+            choices=("off", "on"),
+            default="off",
+            help="verify copied spans directly on the target for single-lane "
+            "text requests; constrained requests keep normal drafting (default: off)",
+        ),
+        engine=EngineArgument("--burst-edit"),
+    ),
+    ServeOption(
+        "--lora-adapter",
+        "model",
+        dict(
+            type=parse_local_folder,
+            default=None,
+            metavar="FOLDER",
+            help="load a local MLX LoRA beside the original --model-dir weights",
+        ),
+        engine=EngineArgument("--lora-adapter"),
     ),
     ServeOption(
         "--allow-idle-sleep",
