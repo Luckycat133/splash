@@ -7,9 +7,9 @@ It leaves the installed build in place until runtime acceptance is complete.
 
 The `perf/burst-backoff` branch builds on that candidate as
 `1.7.8+lora-burst.3` (unreleased). After zero of 15 proposals match, the
-request uses the draft for three committed cycles. One to seven matches cost
-one draft cycle. Consecutive weak blocks double the delay up to eight cycles,
-and eight or more matches reset it. This cannot avoid the first miss or
+request uses the draft for three committed cycles. One to seven matches
+pause Burst for one cycle. Eight or more matches allow an immediate retry.
+Repeated misses keep the same delay. This cannot avoid the first miss or
 guarantee a speedup. The switch still defaults to off.
 
 ```sh
