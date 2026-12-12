@@ -1,5 +1,12 @@
 # Changes in the private fork
 
+## 1.7.8+lora-burst.4 (unreleased local candidate)
+
+- Reuse the lookup index for 32–256 row history windows with a 24-row
+  minimum and target verification in blocks of up to 16 rows.
+- Check the next anchor before continuing, shrink on edits, and report
+  the largest planned window in `model_timing.burst.max_window_rows`.
+
 ## 1.7.8+lora-burst.3 (unreleased local candidate)
 
 - Fall back to the normal draft after a weak lookup-only block. Each request

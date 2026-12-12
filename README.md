@@ -118,8 +118,8 @@ Hub cache, or add `--mmproj /models/mmproj-BF16.gguf` for a GGUF's vision.
 See [local model files](docs/models.md#local-model-files) for details.
 
 This private fork also supports [native Qwen4 LoRA and opt-in Burst](docs/lora-burst.md)
-(`1.7.8+lora-burst.1`). The unreleased `1.7.8+lora-burst.3` candidate
-adds per-request backoff for low Burst acceptance.
+(`1.7.8+lora-burst.1`). The unreleased `1.7.8+lora-burst.4` candidate
+checks adaptive history windows in native blocks of up to 16 rows.
 The local `perf/lora-f32` branch carries the unreleased `.2` LoRA performance
 candidate; it does not replace an installed build automatically.
 

@@ -5,12 +5,9 @@ Private build: `1.7.8+lora-burst.1`, based on Splash 1.7.8.
 The `perf/lora-f32` branch contains an unreleased `1.7.8+lora-burst.2` candidate.
 It leaves the installed build in place until runtime acceptance is complete.
 
-The `perf/burst-backoff` branch builds on that candidate as
-`1.7.8+lora-burst.3` (unreleased). After zero of 15 proposals match, the
-request uses the draft for three committed cycles. One to seven matches
-pause Burst for one cycle. Eight or more matches allow an immediate retry.
-Repeated misses keep the same delay. This cannot avoid the first miss or
-guarantee a speedup. The switch still defaults to off.
+The `perf/burst-backoff` branch builds on that candidate. Version
+`1.7.8+lora-burst.4` (unreleased) uses history windows across native decode
+blocks. The previous `.3` candidate evaluated a fixed 16-row shortcut.
 
 ```sh
 splash serve --model local/qwen4 \
@@ -52,13 +49,15 @@ shader validation disabled for timing and enabled for correctness.
 `decode-profile` also accepts `--lora-adapter DIR` for fixed-work whole-model
 profiling. These diagnostics do not substitute for actual serving validation.
 
-`--burst-edit` defaults to `off`. When `on`, a single active lane with at least
-a 16-token prompt/history match may propose 15 copied tokens after its pending
-anchor. All tokens are checked by the LoRA-adapted target. Greedy and sampled
-decoding retain target verification; a mismatching token ends the copied span.
-DFlash2 remains loaded and handles ordinary continuations. Grammar constraints,
-thinking limits, multiple active lanes and short output budgets use the normal
-path. This is a 16-row native shortcut, not DankAttn's 64-row implementation.
+`--burst-edit` defaults to `off`. When enabled, a single lane copying from
+history can bypass the draft after a streak of accepted lookup tokens.
+The window starts at 32 rows and grows to 256 after consecutive full
+matches. At least 24 rows must be available to start. The LoRA-adapted
+target verifies every proposal in native blocks of up to 16 rows, including
+the next anchor before continuing. A forward cursor helps resume copying
+after an edit. Zero matches yield three cycles to DFlash2, one to seven
+yield one cycle, and eight or more have no cooldown. Constraints, thinking
+cutoffs, active sampling penalties and multiple lanes keep normal drafting.
 Acceleration depends on copy opportunities and target acceptance; no universal
 speedup is implied. Greedy and sampled runs need not produce identical text
 with Burst off/on: different verification shapes change floating-point
@@ -66,7 +65,7 @@ rounding, and sampled cycle grouping also changes random-number consumption.
 
 Native `/status` exposes `model_timing.lora` (applied modules, rank, scale,
 original weights digest and path) and `model_timing.burst` (enabled, cycles,
-proposed/accepted tokens, rejected cycles). Check these fields after a real
+largest planned window, proposed/accepted tokens, rejected cycles). Check these fields after a real
 request to distinguish enabling an option from actually taking the shortcut.
 Adapter contents join the model identity, so KV and recurrent caches cannot be
 reused across different adapters. No fused model copy is written.

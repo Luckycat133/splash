@@ -435,7 +435,7 @@ void testCleanRuntimeStatus(const char *goldenPath) {
                           "\"total_gpu_ms\":0,\"total_wall_ms\":0},"
                           "\"decode\":{\"last_gpu_ms\":0,\"last_wall_ms\":0,"
                           "\"total_gpu_ms\":0,\"total_wall_ms\":0},"
-                          "\"burst\":{\"enabled\":false,\"cycles\":0,\"proposed_tokens\":0,"
+                          "\"burst\":{\"enabled\":false,\"cycles\":0,\"max_window_rows\":0,\"proposed_tokens\":0,"
                           "\"accepted_tokens\":0,\"rejected_cycles\":0},"
                           "\"lora\":{\"applied\":false,\"modules\":0,\"rank\":0,\"scale\":0,"
                           "\"bytes\":0,\"path\":\"\",\"weights_sha256\":\"\"}}") !=
@@ -446,10 +446,11 @@ void testCleanRuntimeStatus(const char *goldenPath) {
   StatusInputs burst = status;
   burst.sample.telemetry.burstEdit = true;
   burst.sample.telemetry.burstCycles = 2;
+  burst.sample.telemetry.burstMaxWindowRows = 32;
   burst.sample.telemetry.burstProposedTokens = 30;
   burst.sample.telemetry.burstAcceptedTokens = 26;
   burst.sample.telemetry.burstRejectedCycles = 1;
-  require(burst.json().find("\"burst\":{\"enabled\":true,\"cycles\":2,\"proposed_tokens\":30,"
+  require(burst.json().find("\"burst\":{\"enabled\":true,\"cycles\":2,\"max_window_rows\":32,\"proposed_tokens\":30,"
                             "\"accepted_tokens\":26,\"rejected_cycles\":1}") != std::string::npos,
           "status lost the lookup-only burst's measured counts");
   StatusInputs lora = status;
