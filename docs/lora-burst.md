@@ -5,6 +5,13 @@ Private build: `1.7.8+lora-burst.1`, based on Splash 1.7.8.
 The `perf/lora-f32` branch contains an unreleased `1.7.8+lora-burst.2` candidate.
 It leaves the installed build in place until runtime acceptance is complete.
 
+The `perf/burst-backoff` branch builds on that candidate as
+`1.7.8+lora-burst.3` (unreleased). After zero of 15 proposals match, the
+request uses the draft for three committed cycles. One to seven matches cost
+one draft cycle. Consecutive weak blocks double the delay up to eight cycles,
+and eight or more matches reset it. This cannot avoid the first miss or
+guarantee a speedup. The switch still defaults to off.
+
 ```sh
 splash serve --model local/qwen4 \
   --model-dir /models/Qwen4-35B-A3B-MLX-4bit \

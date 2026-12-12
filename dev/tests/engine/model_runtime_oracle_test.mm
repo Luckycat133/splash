@@ -2967,7 +2967,6 @@ decodeTogether(model::Runtime &executor, std::span<const uint64_t> ids,
 void requireBurstLookupIsVerified(model::Runtime &executor, model::QwenStateStorage &states,
                                     const model::LoadedModel &model, std::span<const uint32_t> seed,
                                     bool crossScheduleBitEquality = false) {
-  constexpr uint32_t count = 48;
   const uint32_t vocabulary = model.descriptor.capabilities.vocabularySize;
   const ops::StopTokens stops = std::visit([](const auto &weights) { return weights.layout.stopTokens; }, model.target);
   const std::vector<uint32_t> pages = pageRange(0, 8);
@@ -3025,7 +3024,9 @@ void requireBurstLookupIsVerified(model::Runtime &executor, model::QwenStateStor
   };
   const auto run = [&](uint64_t id, bool enabled, const std::vector<uint32_t> &chain, bool sampled,
                          std::optional<uint32_t> expectedAccepted, bool clearRope = false,
-                         bool firstOnly = false, bool draftControl = false, bool exactState = false) {
+                         bool firstOnly = false, bool draftControl = false, bool exactState = false,
+                         bool exerciseBackoff = false) {
+    const uint32_t count = exerciseBackoff ? 80 : 48;
     model::RuntimeInstrumentation::setBurstEdit(executor, enabled);
     model::RuntimeInstrumentation::setBurstDraftControl(executor, draftControl);
     EngineRequest request = makeRequest(id, prompt, count);
@@ -3042,13 +3043,19 @@ void requireBurstLookupIsVerified(model::Runtime &executor, model::QwenStateStor
     const auto initial = executor.telemetry();
     std::vector<uint32_t> output;
     uint32_t lastWithoutKv = 0;
+    unsigned cycle = 0;
     while (output.size() < count) {
-      if (enabled && sampled && count - output.size() >= model::ExecutionLimits::targetVerifyRows)
+      if (enabled && (sampled || (exerciseBackoff && cycle > 0 && cycle <= 4)) &&
+          count - output.size() >= model::ExecutionLimits::targetVerifyRows)
         model::RuntimeInstrumentation::replaceLookupChain(executor, id, chain);
       const auto before = executor.telemetry();
       const ModelStepResult result = decodeOne(executor, id, prompt.size() + output.size(), pages);
       const auto after = executor.telemetry();
       require(result.failure.empty() && !result.outputTokens.empty(), "burst fixture decode failed");
+      if (exerciseBackoff && cycle <= 4)
+        require(after.burstCycles == initial.burstCycles + (cycle == 4 ? 2 : 1),
+                "a complete rejection must yield three steps to the draft before retrying");
+      ++cycle;
       if (output.empty()) {
         if (enabled && !chain.empty()) {
           require(after.burstCycles == initial.burstCycles + 1 &&
@@ -3219,6 +3226,8 @@ void requireBurstLookupIsVerified(model::Runtime &executor, model::QwenStateStor
                     "running the draft before the same-16-row rejected target changed its continuation");
   std::cout << "burst_matched_rejection=PASS logits_bits=equal GDN_bits=equal rings_bits=equal continuation=equal\n";
   const auto rejected = run(793, true, wrong, false, 0);
+  (void)run(803, true, wrong, false, 0, false, false, false, false, true);
+  std::cout << "burst_backoff=PASS rejected=1 draft_steps=3 retried=1\n";
   const std::vector<uint32_t> sampled = run(794, true, wrong, true, std::nullopt);
   requireSameOutput(run(795, true, wrong, true, std::nullopt), sampled, 795, 794,
                     "sampled burst did not repeat its own seeded schedule");

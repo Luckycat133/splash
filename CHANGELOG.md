@@ -1,5 +1,11 @@
 # Changes in the private fork
 
+## 1.7.8+lora-burst.3 (unreleased local candidate)
+
+- Fall back to the normal draft after a weak lookup-only block. Each request
+  tracks its own cooldown, capped at eight committed draft cycles.
+- Test recovery and retries after a rejected block on the target model.
+
 ## 1.7.8+lora-burst.2 (unreleased local candidate)
 
 - Batch aligned LoRA down projections with the existing full-F32 SIMD matrix
