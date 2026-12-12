@@ -2,6 +2,9 @@
 
 Private build: `1.7.8+lora-burst.1`, based on Splash 1.7.8.
 
+The `perf/lora-f32` branch contains an unreleased `1.7.8+lora-burst.2` candidate.
+It leaves the installed build in place until runtime acceptance is complete.
+
 ```sh
 splash serve --model local/qwen4 \
   --model-dir /models/Qwen4-35B-A3B-MLX-4bit \
@@ -24,6 +27,23 @@ before BF16 addition, matching the ordinary MLX LoRA operation order. Factor
 images and scratch are included in memory planning. Two small supplemental
 Metal kernels compile once on first use via the system Metal service; no
 additional compiler download or inference daemon is required.
+
+The performance candidate reuses the full-F32 SIMD matrix down kernel for
+aligned batches of at least eight rows. Aligned up projections use F32 8x8
+matrix tiles; medium/tail batches can share factor reads across four rows,
+while small and unsupported shapes retain the original path. Factors and rank
+scratch stay F32, and each delta is rounded to BF16 before adding the base
+output. The different F32 reduction order need not produce bit-identical values
+to the dot-product path. No adapter merge, base requantization, routing change,
+additional dependency or service is introduced.
+
+`build/engine-tests/lora-metal build/splash.metallib` checks numerical bounds,
+two-stage rounding, aligned and tail shapes, strided columns and buffer guards.
+Add `--benchmark` for down/up/combined GPU timings over the served adapter's
+projection shapes. The same test source must be used for both builds, with
+shader validation disabled for timing and enabled for correctness.
+`decode-profile` also accepts `--lora-adapter DIR` for fixed-work whole-model
+profiling. These diagnostics do not substitute for actual serving validation.
 
 `--burst-edit` defaults to `off`. When `on`, a single active lane with at least
 a 16-token prompt/history match may propose 15 copied tokens after its pending

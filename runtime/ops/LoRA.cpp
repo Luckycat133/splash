@@ -1,5 +1,6 @@
 #include "ops/LoRA.hpp"
 #include "ops/BufferExtent.hpp"
+#include "ops/Linear.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -32,10 +33,25 @@ void addLowRank(metal::CommandGraph &graph, const metal::MetalBuffer &input,
     requireBytes(scratch, uint64_t{rows} * part.rank * sizeof(float), "LoRA rank scratch");
     const Parameters parameters{projection.inputSize, part.outputSize, part.rank, rows,
                                 projection.outputSize, part.outputOffset, part.outputStride, part.scale};
-    graph.add("lora_down", {input, part.down, scratch}, parameters,
-                {(part.rank + 3) / 4, rows, 1}, {128, 1, 1});
-    graph.add("lora_add", {scratch, part.up, output}, parameters,
-                {(part.outputSize + 3) / 4, rows, 1}, {128, 1, 1});
+    // Reuse the full-F32 SIMD matrix tile for aligned batches. Small decode
+    // batches and unaligned factors retain the dot-product path. Do not use
+    // the BF16-split accelerator: arbitrary original F32 factors must survive.
+    if (rows >= 8 && projection.inputSize % 8 == 0 && part.rank % 8 == 0) {
+      const auto factor = QuantizedSegment::floats(part.rank, projection.inputSize, part.down);
+      const FloatProjection down{&factor, scratch, part.rank, 0, FloatTile::Simdgroup};
+      addGgufFloat(graph, input, {&down, 1}, rows, FloatOutput::Float32);
+    } else {
+      graph.add("lora_down", {input, part.down, scratch}, parameters,
+                  {(part.rank + 3) / 4, rows, 1}, {128, 1, 1});
+    }
+    if (rows % 8 == 0 && part.rank % 8 == 0 && part.outputSize >= 512 && part.outputSize % 8 == 0) {
+      graph.add("lora_add_matrix", {scratch, part.up, output}, parameters,
+                  {(part.outputSize + 31) / 32, rows / 8, 1}, {128, 1, 1});
+    } else {
+      const bool reuseRows = rows >= 4 && part.outputSize >= 128;
+      graph.add(reuseRows ? "lora_add_rows4" : "lora_add", {scratch, part.up, output}, parameters,
+                  {(part.outputSize + 3) / 4, reuseRows ? (rows + 3) / 4 : rows, 1}, {128, 1, 1});
+    }
   }
 }
 

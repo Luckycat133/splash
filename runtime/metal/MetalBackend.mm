@@ -1491,7 +1491,8 @@ struct MetalBackend::Impl {
         sources.reserve(keys.size());
         for (const PipelineKeyView &key : keys) {
             id<MTLLibrary> source = library;
-            if ((key.name == "lora_down" || key.name == "lora_add") &&
+            if ((key.name == "lora_down" || key.name == "lora_add" || key.name == "lora_add_rows4" ||
+                 key.name == "lora_add_matrix") &&
                 ![library newFunctionWithName:checkedNSString(key.name, "LoRA kernel")]) {
                 if (!supplementalLowRank) supplementalLowRank = lowRankLibrary(device);
                 source = supplementalLowRank;

@@ -2,7 +2,7 @@
 //
 //   decode-profile METALLIB MODEL_ROOT [--prompt-tokens N] [--cycles K] [--kv-format int8|bf16]
 //                  [--state-format fp32|bf16] [--weights original|auto] [--expert-memory SIZE] [--ple-memory SIZE]
-//                  [--dispatch-list FILE] [--verify-rows auto|all] [--step-rows T] [--attribute on|off]
+//                  [--lora-adapter DIR] [--dispatch-list FILE] [--verify-rows auto|all] [--step-rows T] [--attribute on|off]
 //                  [--census on|off] [--census-cycles N] [--plain R] [--experts on|off] [--chat-tokens FILE]
 //                  [--warmups on|off] [--warmup-widths N] [--serving-check on|off]
 //   decode-profile METALLIB MODEL_ROOT --images HxW[,HxW...] [--cycles K]
@@ -691,7 +691,7 @@ int main(int argc, char **argv) {
       if (argc < 3) {
         std::cerr << "usage: decode-profile METALLIB MODEL_ROOT "
                      "[--prompt-tokens N] [--cycles K] [--kv-format int8|bf16] "
-                     "[--state-format fp32|bf16] [--weights original|auto] [--expert-memory SIZE] [--ple-memory SIZE] "
+                     "[--state-format fp32|bf16] [--weights original|auto] [--expert-memory SIZE] [--ple-memory SIZE] [--lora-adapter DIR] "
                      "[--dispatch-list FILE] [--verify-rows auto|all] [--step-rows T] [--lane-rows R] [--activations auto|bf16] [--attribute on|off] [--census on|off] [--census-cycles N] [--plain R] [--experts on|off] "
                      "[--widths N] "
                      "[--warmups on|off] [--warmup-widths N] [--serving-check on|off] "
@@ -712,6 +712,7 @@ int main(int argc, char **argv) {
       std::vector<ops::ImageGrid> grids;
       // Streamed routed experts and PLE table (tools/LoadOptions.hpp).
       model::ModelLoadOptions loadOptions;
+      std::optional<std::filesystem::path> loraAdapter;
       bool textOptions = false;
       std::string dispatchList;
       model::VerifyRows verifyRows = model::VerifyRows::Auto;
@@ -770,6 +771,10 @@ int main(int argc, char **argv) {
           if (value != "fp32" && value != "bf16")
             throw std::invalid_argument("--state-format takes fp32 or bf16");
           stateFormat = value == "fp32" ? ops::GdnStateFormat::Float32 : ops::GdnStateFormat::BFloat16;
+          textOptions = true;
+        } else if (option == "--lora-adapter") {
+          if (!*argv[index + 1]) throw std::invalid_argument("--lora-adapter takes an adapter directory");
+          loraAdapter = argv[index + 1];
           textOptions = true;
         } else if (tools::takeLoadOption(option, argv[index + 1], loadOptions)) {
           textOptions = true;
@@ -887,7 +892,8 @@ int main(int argc, char **argv) {
         return 0;
       }
       // The model's record and its prompts, refused before Metal opens where they do not fit it.
-      const model::ModelDescriptor descriptor = model::inspectModelRoot(root);
+      model::ModelDescriptor descriptor = model::inspectModelRoot(root);
+      if (loraAdapter) descriptor = model::withLoraAdapter(std::move(descriptor), *loraAdapter);
       std::vector<std::vector<uint32_t>> prompts =
           profilePrompts(descriptor, chatTokens, counting, promptTokens, promptFiles);
       metal::MetalBackend backend(argv[1]);

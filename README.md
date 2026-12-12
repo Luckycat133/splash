@@ -119,6 +119,8 @@ See [local model files](docs/models.md#local-model-files) for details.
 
 This private fork also supports [native Qwen4 LoRA and opt-in Burst](docs/lora-burst.md)
 (`1.7.8+lora-burst.1`).
+The local `perf/lora-f32` branch carries the unreleased `.2` LoRA performance
+candidate; it does not replace an installed build automatically.
 
 ## Settings
 

@@ -1,5 +1,15 @@
 # Changes in the private fork
 
+## 1.7.8+lora-burst.2 (unreleased local candidate)
+
+- Batch aligned LoRA down projections with the existing full-F32 SIMD matrix
+  kernel. Add F32 matrix and four-row reuse paths for up projections, retaining
+  small, unaligned and tail fallbacks and the original two BF16 rounding stages.
+- Preserve original factors, adapter selection and model weights without merging
+  or requantization. F32 accumulation order can differ from the scalar path.
+- Add real-shape GPU microbenchmarks and adapter-aware decode profiling. Final
+  whole-model and serving acceptance is required before replacing the stable build.
+
 ## 1.7.8+lora-burst.1
 
 - Load ordinary MLX F32 LoRA factors directly for unlooped safetensors Qwen4,

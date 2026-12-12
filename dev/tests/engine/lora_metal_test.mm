@@ -8,12 +8,14 @@
 #include "ops/LoRA.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <sstream>
+#include <string>
 #include <vector>
 
 using namespace splash;
@@ -40,25 +42,38 @@ double dotError(uint32_t size, double magnitude) {
 // This exact dyadic delta lies just above half a base-output ULP. Rounding
 // the delta to BF16 first makes a tie that rounds to 0.5; collapsing the two
 // casts would instead return the next BF16 value. No reduction error exists.
-void checkRoundingBoundary(metal::MetalBackend &backend) {
+void checkRoundingBoundary(metal::MetalBackend &backend, uint32_t rows = 1,
+                           uint32_t columns = 1, uint32_t rank = 1) {
   const uint16_t input = floatToBf16(1.0F), base = floatToBf16(0.5F);
-  const float down = 1.0F, up = 0x1p-10F + 0x1p-21F;
+  const float upValue = 0x1p-10F + 0x1p-21F;
+  std::vector<uint16_t> inputs(rows, input), outputs(uint64_t{rows} * columns, base);
+  std::vector<float> down(rank, 0.0F), up(uint64_t{columns} * rank, 0.0F);
+  down[0] = 1.0F;
+  for (uint32_t column = 0; column < columns; ++column) up[uint64_t{column} * rank] = upValue;
   auto update = std::make_shared<ops::LowRankUpdate>();
-  update->parts.push_back({buffer(backend, &down, 4), buffer(backend, &up, 4), 1, 1, 0, 1, 2.0F});
-  ops::Projection projection(1, 1, ops::BlockWeights{{ops::QuantizedSegment::floats(1, 1, {})}});
+  update->parts.push_back({buffer(backend, down.data(), down.size() * 4),
+                           buffer(backend, up.data(), up.size() * 4), rank, columns, 0, 1, 2.0F});
+  ops::Projection projection(columns, 1, ops::BlockWeights{{ops::QuantizedSegment::floats(columns, 1, {})}});
   projection.lowRank = update;
-  const auto x = buffer(backend, &input, 2), y = buffer(backend, &base, 2);
-  const auto scratch = test::sharedBuffer(backend, 4);
+  const auto x = buffer(backend, inputs.data(), inputs.size() * 2);
+  const auto y = buffer(backend, outputs.data(), outputs.size() * 2);
+  const auto scratch = test::sharedBuffer(backend, uint64_t{rows} * rank * 4);
   metal::CommandGraph graph;
-  ops::addLowRank(graph, x, y, scratch, projection, 1);
+  ops::addLowRank(graph, x, y, scratch, projection, rows);
   static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
-  require(floatToBf16(0.5F + up * 2.0F) != base, "LoRA rounding fixture failed to distinguish cast contraction");
-  require(*static_cast<const uint16_t *>(y.contents()) == base,
+  require(floatToBf16(0.5F + upValue * 2.0F) != base, "LoRA rounding fixture failed to distinguish cast contraction");
+  const auto *result = static_cast<const uint16_t *>(y.contents());
+  require(std::all_of(result, result + outputs.size(), [&](uint16_t value) { return value == base; }),
           "LoRA must round the BF16 delta before adding the BF16 base output");
 }
 
-void check(metal::MetalBackend &backend, uint32_t rows, uint32_t rank, bool exact) {
-  constexpr uint32_t input = 67, columns = 137, adapted = 53, offset = 3, stride = 2;
+struct Shape final {
+  uint32_t input, columns, adapted, offset, stride;
+};
+
+void check(metal::MetalBackend &backend, uint32_t rows, uint32_t rank, bool exact,
+           Shape shape = {67, 137, 53, 3, 2}) {
+  const auto [input, columns, adapted, offset, stride] = shape;
   std::vector<uint16_t> x(uint64_t{rows} * input), base(uint64_t{rows + 2} * columns);
   std::vector<float> down(uint64_t{rank} * input), up(uint64_t{adapted} * rank);
   for (size_t at = 0; at < x.size(); ++at)
@@ -159,16 +174,145 @@ void check(metal::MetalBackend &backend, uint32_t rows, uint32_t rank, bool exac
         ops::addLowRank(checked, xb, yb, rankBuffer, projection, rows);
       });
 }
+
+// Identical work counts for baseline/candidate builds. CommandTiming::gpuSeconds
+// is Metal's completed command-buffer GPU interval, not host encoding/wait time.
+// Each stage repeats actual operator dispatches, so any new kernel selection is
+// benchmarked without reproducing its parameter ABI or threadgroup rule here.
+void benchmark(metal::MetalBackend &backend) {
+  constexpr uint32_t rank = 64;
+  constexpr uint32_t warmups = 3, samples = 9;
+  constexpr std::array<const char *, 3> stages = {"down", "up", "combined"};
+  // Shapes and counts from the actual 190-module adapter header. Counts are
+  // metadata for an aggregate comparison; every shape gets identical work.
+  struct AdapterShape final { uint32_t input, output, modules; };
+  constexpr std::array<AdapterShape, 5> shapes = {{{2048, 32, 60}, {2048, 512, 20},
+      {2048, 4096, 30}, {2048, 8192, 40}, {4096, 2048, 40}}};
+  for (const auto &[input, columns, modules] : shapes) {
+    for (const uint32_t rows : {1, 4, 8, 16, 128, 512}) {
+      const uint32_t repeats = rows < 32 ? 256 : 16;
+      std::vector<uint16_t> x(uint64_t{rows} * input), base(uint64_t{rows} * columns);
+      std::vector<float> down(uint64_t{rank} * input), up(uint64_t{columns} * rank);
+      for (size_t i = 0; i < x.size(); ++i)
+        x[i] = floatToBf16(float(int(i % 13) - 6) * 0.125F);
+      for (size_t i = 0; i < base.size(); ++i)
+        base[i] = floatToBf16(float(int(i % 7) - 3) * 0.125F);
+      for (size_t i = 0; i < down.size(); ++i)
+        down[i] = float(int(i % 17) - 8) * 0.0009765625F;
+      for (size_t i = 0; i < up.size(); ++i)
+        up[i] = float(int(i % 11) - 5) * 0.00390625F;
+      auto update = std::make_shared<ops::LowRankUpdate>();
+      update->parts.push_back({buffer(backend, down.data(), down.size() * sizeof(float)),
+                               buffer(backend, up.data(), up.size() * sizeof(float)),
+                               rank, columns, 0, 1, 2.0F});
+      ops::Projection projection(columns, input,
+          ops::BlockWeights{{ops::QuantizedSegment::floats(columns, input, {})}});
+      projection.lowRank = update;
+      const auto xb = buffer(backend, x.data(), x.size() * sizeof(uint16_t));
+      const auto yb = buffer(backend, base.data(), base.size() * sizeof(uint16_t));
+      const auto scratch = test::sharedBuffer(backend, uint64_t{rows} * rank * sizeof(float));
+      metal::CommandGraph one;
+      ops::addLowRank(one, xb, yb, scratch, projection, rows);
+      require(one.dispatches().size() == 2, "LoRA benchmark expects down and up operator dispatches");
+      backend.preparePipelines(one.dispatches());
+      // Populate the F32 rank buffer for standalone up; exclude this and all
+      // pipeline compilation from samples. `one` owns copied dispatch payloads.
+      static_cast<void>(backend.submitCommandAsync(one.dispatches()).wait());
+      std::array<std::vector<metal::ComputeDispatch>, 3> work;
+      for (uint32_t copy = 0; copy < repeats; ++copy) {
+        work[0].push_back(one.dispatches()[0]);
+        work[1].push_back(one.dispatches()[1]);
+        work[2].push_back(one.dispatches()[0]);
+        work[2].push_back(one.dispatches()[1]);
+      }
+      const auto measure = [&](size_t stage) {
+        // Restore BF16 base before each command, outside its GPU interval.
+        // Repeated up dispatches add a small finite delta to the same output;
+        // no allocation or host reset is included between work repetitions.
+        std::memcpy(yb.contents(), base.data(), base.size() * sizeof(uint16_t));
+        const double seconds = backend.submitCommandAsync(work[stage]).wait().gpuSeconds;
+        require(std::isfinite(seconds) && seconds > 0.0, "LoRA benchmark has no positive GPU timing");
+        return seconds * 1e6 / repeats;
+      };
+      for (uint32_t warm = 0; warm < warmups; ++warm)
+        for (size_t stage = 0; stage < stages.size(); ++stage)
+          static_cast<void>(measure(stage));
+      std::array<std::vector<double>, 3> timings;
+      for (uint32_t sample = 0; sample < samples; ++sample)
+        for (size_t at = 0; at < stages.size(); ++at) {
+          const size_t stage = sample % 2 ? stages.size() - 1 - at : at;
+          timings[stage].push_back(measure(stage));
+        }
+      for (size_t stage = 0; stage < stages.size(); ++stage) {
+        auto sorted = timings[stage];
+        std::sort(sorted.begin(), sorted.end());
+        std::cout << std::setprecision(12)
+                  << "{\"benchmark\":\"factorized_lora\",\"stage\":\"" << stages[stage]
+                  << "\",\"rows\":" << rows << ",\"input\":" << input
+                  << ",\"output\":" << columns << ",\"rank\":" << rank
+                  << ",\"adapter_modules\":" << modules
+                  << ",\"warmup_commands\":" << warmups << ",\"samples\":" << samples
+                  << ",\"work_repeats\":" << repeats
+                  << ",\"dispatches_per_repeat\":" << (stage == 2 ? 2 : 1)
+                  << ",\"gpu_us_per_repeat_median\":" << sorted[sorted.size() / 2]
+                  << ",\"gpu_us_per_repeat_samples\":[";
+        for (size_t i = 0; i < timings[stage].size(); ++i)
+          std::cout << (i ? "," : "") << timings[stage][i];
+        // Pipeline identifiers are operator-selected native kernel names.
+        std::cout << "],\"down_pipeline\":\"" << one.dispatches()[0].pipelineName
+                  << "\",\"up_pipeline\":\"" << one.dispatches()[1].pipelineName
+                  << "\",\"timing_source\":\"CommandTiming.gpuSeconds\"}\n";
+      }
+    }
+  }
+}
 }
 
 int main(int argc, char **argv) {
-  if (argc != 2) return 2;
+  const bool timings = argc == 3 && std::string(argv[2]) == "--benchmark";
+  if (argc != 2 && !timings) {
+    std::cerr << "usage: lora-metal-test <metallib> [--benchmark]\n";
+    return 2;
+  }
   try {
     metal::MetalBackend backend(argv[1]);
+    if (timings) {
+      benchmark(backend);
+      return 0;
+    }
     checkRoundingBoundary(backend);
-    for (const uint32_t rows : {1, 7, 16, 65, 129})
+    checkRoundingBoundary(backend, 4, 128, 8);
+    checkRoundingBoundary(backend, 8, 512, 8);
+    for (const uint32_t rows : {1, 4, 7, 8, 15, 16, 65, 129})
       for (const uint32_t rank : {1, 3, 64, 255, 256})
         for (const bool exact : {true, false}) check(backend, rows, rank, exact);
+    // Real adapter input/output alignments, including the narrow output that
+    // can expose low occupancy at four/sixteen rows. Keep the CPU oracle small.
+    for (const uint32_t columns : {32, 512})
+      for (const uint32_t rows : {1, 4, 8, 15, 16})
+        for (const bool exact : {true, false})
+          check(backend, rows, 64, exact, {2048, columns, columns, 0, 1});
+    for (const bool exact : {true, false})
+      check(backend, 1, 64, exact, {4096, 2048, 2048, 0, 1});
+    // Aligned down-path selection and its 65-row tail, without the cost of
+    // another large CPU reference. The same two-BF16-rounding oracle applies.
+    for (const uint32_t rows : {32, 65})
+      for (const bool exact : {true, false})
+        check(backend, rows, 64, exact, {256, 128, 128, 0, 1});
+    for (const uint32_t rows : {7, 8, 33})
+      for (const bool exact : {true, false})
+        check(backend, rows, 64, exact, {72, 300, 128, 3, 2});
+    for (const uint32_t rows : {8, 16})
+      for (const uint32_t rank : {8, 64, 256})
+        for (const bool exact : {true, false})
+          check(backend, rows, rank, exact, {72, 1044, 520, 3, 2});
+    // K is eight-aligned but not sixteen-aligned; straddle the down-path
+    // rows threshold. A rank-three update must retain the fallback path.
+    for (const uint32_t rows : {31, 32, 33})
+      for (const bool exact : {true, false})
+        check(backend, rows, 64, exact, {72, 128, 128, 0, 1});
+    for (const bool exact : {true, false})
+      check(backend, 32, 3, exact, {256, 128, 128, 0, 1});
     std::cout << "factorized_lora=PASS F32_factors F32_rank BF16_delta strided_columns guarded_rows\n";
     return 0;
   } catch (const std::exception &error) {
