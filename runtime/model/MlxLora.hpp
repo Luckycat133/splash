@@ -17,8 +17,7 @@
 
 namespace splash::model {
 
-struct Qwen4ExpLayout;
-struct Qwen4ExpWeights;
+struct QwenHybridLayout;
 
 inline constexpr std::string_view kLoraConfiguration = "adapter_config.json";
 inline constexpr std::string_view kLoraWeights = "adapters.safetensors";
@@ -34,7 +33,7 @@ struct LoraAdapterInfo final {
 };
 
 // The source module's output columns in a fused mixer projection, or the
-// mixer's output projection. Safetensors Qwen4 keeps all rows and GDN value
+// mixer's output projection. Safetensors Qwen keeps all rows and GDN value
 // heads in their original order (SafetensorsImage::mixer).
 struct LoraProjectionInfo final {
   std::string module;
@@ -46,17 +45,17 @@ struct LoraProjectionInfo final {
 // Metadata-only plan, which rejects every unsupported, unmatched, aliased or
 // incomplete tensor. A projection requires both original F32 factors.
 [[nodiscard]] std::vector<LoraProjectionInfo> loraProjectionInfo(
-    const SafetensorsCheckpoint &checkpoint, const Qwen4ExpLayout &layout, uint32_t rank);
+    const SafetensorsCheckpoint &checkpoint, const QwenHybridLayout &layout, uint32_t rank);
 [[nodiscard]] uint64_t loraImageBytes(const SafetensorsCheckpoint &checkpoint,
-                                      const Qwen4ExpLayout &layout, uint32_t rank);
+                                      const QwenHybridLayout &layout, uint32_t rank);
 
-class Qwen4LoraFiles final {
+class MlxLoraFiles final {
 public:
-  Qwen4LoraFiles(metal::MetalBackend &backend, WeightImages &images,
-                 const LoraAdapterInfo &adapter, const Qwen4ExpLayout &layout);
+  MlxLoraFiles(metal::MetalBackend &backend, WeightImages &images,
+                 const LoraAdapterInfo &adapter, const QwenHybridLayout &layout);
   // Attach every validated factor and include its image in target files,
   // whose memory and identity the normal runtime owns and accounts.
-  void apply(Qwen4ExpWeights &weights);
+  template <class Weights> void apply(Weights &weights);
 
 private:
   struct Planned;

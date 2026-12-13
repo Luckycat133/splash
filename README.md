@@ -12,7 +12,7 @@ decoding, specialized Metal kernels, and automatic memory planning, with
 vision, tool calling, and a built-in chat page.
 It reuses cached prefixes and batches concurrent requests automatically.
 
-This fork supports [Songe MLX LoRA, Burst and Draft Ahead](docs/lora-burst.md) with Qwen4.
+This fork supports [Songe MLX LoRA, Burst and Draft Ahead](docs/lora-burst.md) with Qwen4 and Qwen3.8-27B.
 
 ## Quick start
 

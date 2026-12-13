@@ -1842,6 +1842,17 @@ void testMlxLoraAdapter(const std::filesystem::path &fixtures) {
   write();
   rejects([&] { static_cast<void>(model::withLoraAdapter(base, adapter.path())); }, "unsupported LoRA projection",
           "an unsupported adapter projection was ignored");
+
+  tensors.clear();
+  add("model.language_model.layers.0.linear_attn.in_proj_a", 5120, 48);
+  add("model.language_model.layers.0.linear_attn.out_proj", 6144, 5120);
+  add("model.language_model.layers.3.self_attn.v_proj", 5120, 1024);
+  add("model.language_model.layers.3.self_attn.o_proj", 6144, 5120);
+  write();
+  const auto dense = inspect(mlxModel(fixtures, "qwen3.8-27b"));
+  const auto learned = model::withLoraAdapter(dense, adapter.path());
+  require(learned.valid() && learned.loraAdapter && learned.loraAdapter->moduleCount == 4 &&
+              learned.sourceIdentity != dense.sourceIdentity, "Qwen3.8 did not attach the original MLX adapter");
 }
 
 // A loop adapter over Qwen4-35B-A3B (withLoopAdapter): its layout runs 72

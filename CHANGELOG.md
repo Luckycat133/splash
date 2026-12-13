@@ -1,5 +1,10 @@
 # Changes in the private fork
 
+## 1.8.1+lora-burst.2
+
+- Load original F32 MLX adapters for Qwen3.8-27B with DFlash2, Draft Ahead and optional Burst.
+- Recognize the nested language model prefix and round the adapted projection before adding the residual.
+
 ## 1.8.1+lora-burst.1
 
 - Bring upstream Splash 1.8.1 and automatic Draft Ahead to Songe's Qwen4 backend.

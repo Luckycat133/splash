@@ -4,6 +4,7 @@ struct LoRAParameters {
   uint inputSize, outputSize, rank, rows;
   uint outputRowStride, outputOffset, outputStride;
   float scale;
+  uint hasResidual;
 };
 kernel void lora_down(device const bfloat *input [[buffer(0)]],
                       device const float *down [[buffer(1)]],
@@ -23,7 +24,8 @@ kernel void lora_down(device const bfloat *input [[buffer(0)]],
 kernel void lora_add(device const float *intermediate [[buffer(0)]],
                      device const float *up [[buffer(1)]],
                      device bfloat *output [[buffer(2)]],
-                     constant LoRAParameters &p [[buffer(3)]],
+                     device const bfloat *residual [[buffer(3)]],
+                     constant LoRAParameters &p [[buffer(4)]],
                      uint2 group [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_simdgroup]],
                      uint simd [[simdgroup_index_in_threadgroup]]) {
@@ -36,7 +38,8 @@ kernel void lora_add(device const float *intermediate [[buffer(0)]],
   if (!lane) {
     const ulong at = ulong(row) * p.outputRowStride + p.outputOffset + column * p.outputStride;
     const bfloat delta = bfloat(value * p.scale);
-    output[at] = bfloat(float(output[at]) + float(delta));
+    const bfloat adapted = bfloat(float(output[at]) + float(delta));
+    output[at] = p.hasResidual ? bfloat(float(adapted) + float(residual[at])) : adapted;
   }
 }
 // Four independent rows share each F32 up-factor load. The rank traversal,
@@ -44,7 +47,8 @@ kernel void lora_add(device const float *intermediate [[buffer(0)]],
 kernel void lora_add_rows4(device const float *intermediate [[buffer(0)]],
                            device const float *up [[buffer(1)]],
                            device bfloat *output [[buffer(2)]],
-                           constant LoRAParameters &p [[buffer(3)]],
+                           device const bfloat *residual [[buffer(3)]],
+                           constant LoRAParameters &p [[buffer(4)]],
                            uint2 group [[threadgroup_position_in_grid]],
                            uint lane [[thread_index_in_simdgroup]],
                            uint simd [[simdgroup_index_in_threadgroup]]) {
@@ -63,7 +67,8 @@ kernel void lora_add_rows4(device const float *intermediate [[buffer(0)]],
       if (row + i >= p.rows) break;
       const ulong at = ulong(row + i) * p.outputRowStride + p.outputOffset + column * p.outputStride;
       const bfloat delta = bfloat(value[i] * p.scale);
-      output[at] = bfloat(float(output[at]) + float(delta));
+      const bfloat adapted = bfloat(float(output[at]) + float(delta));
+      output[at] = p.hasResidual ? bfloat(float(adapted) + float(residual[at])) : adapted;
     }
   }
 }
@@ -81,7 +86,8 @@ __attribute__((always_inline)) inline void lora_mma(thread float2 &value, float2
 kernel void lora_add_matrix(device const float *intermediate [[buffer(0)]],
                             device const float *up [[buffer(1)]],
                             device bfloat *output [[buffer(2)]],
-                            constant LoRAParameters &p [[buffer(3)]],
+                            device const bfloat *residual [[buffer(3)]],
+                            constant LoRAParameters &p [[buffer(4)]],
                             uint2 group [[threadgroup_position_in_grid]],
                             uint lane [[thread_index_in_simdgroup]],
                             uint simd [[simdgroup_index_in_threadgroup]]) {
@@ -101,6 +107,7 @@ kernel void lora_add_matrix(device const float *intermediate [[buffer(0)]],
   for (uint i = 0; i < 2; ++i) {
     const ulong at = ulong(row) * p.outputRowStride + p.outputOffset + (column + fn + i) * p.outputStride;
     const bfloat delta = bfloat(value[i] * p.scale);
-    output[at] = bfloat(float(output[at]) + float(delta));
+    const bfloat adapted = bfloat(float(output[at]) + float(delta));
+    output[at] = p.hasResidual ? bfloat(float(adapted) + float(residual[at])) : adapted;
   }
 }

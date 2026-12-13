@@ -65,6 +65,14 @@ void checkRoundingBoundary(metal::MetalBackend &backend, uint32_t rows = 1,
   const auto *result = static_cast<const uint16_t *>(y.contents());
   require(std::all_of(result, result + outputs.size(), [&](uint16_t value) { return value == base; }),
           "LoRA must round the BF16 delta before adding the BF16 base output");
+  // A residual of -0.5 cancels the rounded sum. Adding it before LoRA leaves a nonzero delta.
+  std::fill(outputs.begin(), outputs.end(), floatToBf16(-0.5F));
+  const auto residual = buffer(backend, outputs.data(), outputs.size() * 2);
+  metal::CommandGraph withResidual;
+  ops::addLowRank(withResidual, x, y, scratch, projection, rows, residual);
+  static_cast<void>(backend.submitCommandAsync(withResidual.dispatches()).wait());
+  require(std::all_of(result, result + outputs.size(), [](uint16_t value) { return value == 0; }),
+          "LoRA must round the adapted projection before adding the residual");
 }
 
 struct Shape final {

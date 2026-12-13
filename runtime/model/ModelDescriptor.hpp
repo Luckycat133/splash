@@ -157,7 +157,7 @@ inspectModelRoot(const std::filesystem::path &root);
 // too. std::invalid_argument for a target other than a Qwen4 one, or a
 // manifest whose loop or steps Splash does not run.
 [[nodiscard]] ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::path &adapter);
-// Ordinary MLX Linear LoRA on an unlooped safetensors Qwen4 target. Factors
+// Ordinary MLX Linear LoRA on a safetensors Qwen3.8-27B or unlooped Qwen4 target. Factors
 // remain separate F32 weights; their hashes join every model/cache identity.
 [[nodiscard]] ModelDescriptor withLoraAdapter(ModelDescriptor model, const std::filesystem::path &adapter);
 

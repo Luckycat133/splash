@@ -1,10 +1,11 @@
-# Qwen4 with Songe on Splash 1.8.1+lora-burst.1
+# Qwen4 and Qwen3.8-27B with Songe on Splash 1.8.1+lora-burst.2
 
-Keep the existing Songe model binding and adapter selection. Point only its
-Qwen4 `splash_binary` to the versioned launcher. Keep `native_lora` and
-`burst_edit` enabled. Retain the previous launcher for rollback.
+Keep Songe's existing adapter selection. Set each supported model's
+`splash_binary`, `native_lora` and `burst_edit` in its own binding. Use the
+regular launcher for Qwen3.8-27B with its DFlash2 draft. Keep custom PLE
+cache settings on the Qwen4 launcher only.
 
-With a local Qwen4 target and a compatible draft, pass the prepared model
+With a supported local target and a compatible draft, pass the prepared model
 folder via `--model-dir` and the original MLX folder via `--lora-adapter`.
 The adapter folder must contain `adapter_config.json` and
 `adapters.safetensors`. The engine keeps the F32 factors separate from the

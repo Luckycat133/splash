@@ -47,9 +47,12 @@ VisionTowerWeights loadVisionWeights(metal::MetalBackend &backend, WeightImages 
 
 namespace {
 
-TargetWeights readTarget(metal::MetalBackend &backend, const Qwen3_8Layout &layout,
-                         const QwenTargetFiles &files) {
-  return loadQwen3_8Weights(backend, layout, files);
+TargetWeights readTarget(metal::MetalBackend &backend, WeightImages &images, const ModelDescriptor &descriptor,
+                         const Qwen3_8Layout &layout, const QwenTargetFiles &files) {
+  auto weights = loadQwen3_8Weights(backend, layout, files);
+  if (descriptor.loraAdapter)
+    MlxLoraFiles(backend, images, *descriptor.loraAdapter, layout).apply(weights);
+  return weights;
 }
 
 TargetWeights readTarget(metal::MetalBackend &backend, const Qwen3_6MoeLayout &layout,
@@ -78,7 +81,7 @@ TargetWeights readTarget(metal::MetalBackend &backend, WeightImages &images, con
   if (descriptor.loopAdapter) adapter.emplace(backend, images, *descriptor.loopAdapter, layout);
   auto weights = loadQwen4ExpWeights(backend, layout, files, adapter ? &*adapter : nullptr);
   if (descriptor.loraAdapter) {
-    Qwen4LoraFiles lora(backend, images, *descriptor.loraAdapter, layout);
+    MlxLoraFiles lora(backend, images, *descriptor.loraAdapter, layout);
     lora.apply(weights);
   }
   return weights;

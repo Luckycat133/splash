@@ -12,6 +12,6 @@ namespace splash::ops {
 // tensor, reused for each disjoint part; no model/token allocation occurs.
 void addLowRank(metal::CommandGraph &graph, const metal::MetalBuffer &input,
                 const metal::MetalBuffer &output, const metal::MetalBuffer &scratch,
-                const Projection &projection, uint32_t rows);
+                const Projection &projection, uint32_t rows, const metal::MetalBuffer &residual = {});
 
 } // namespace splash::ops

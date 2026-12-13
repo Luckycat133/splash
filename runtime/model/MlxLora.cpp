@@ -2,6 +2,7 @@
 
 #include "model/GgufFile.hpp"
 #include "model/GgufPreparation.hpp"
+#include "model/Qwen3_8.hpp"
 #include "model/Qwen4Exp.hpp"
 
 #include <algorithm>
@@ -18,12 +19,14 @@ namespace {
 
 std::string normalizedModule(std::string name) {
   if (name.starts_with("language_model.")) name.erase(0, std::string_view("language_model.").size());
+  else if (name.starts_with("model.language_model.layers."))
+    name.erase(std::string_view("model.").size(), std::string_view("language_model.").size());
   if (!name.starts_with("model.layers."))
-    throw WeightStoreError("LoRA module must name a Qwen4 target layer: " + name);
+    throw WeightStoreError("LoRA module must name a Qwen target layer: " + name);
   return name;
 }
 
-LoraProjectionInfo projectionInfo(std::string name, const Qwen4ExpLayout &layout) {
+LoraProjectionInfo projectionInfo(std::string name, const QwenHybridLayout &layout) {
   const std::string module = normalizedModule(std::move(name));
   const std::string_view suffix = std::string_view(module).substr(std::string_view("model.layers.").size());
   const size_t dot = suffix.find('.');
@@ -89,7 +92,7 @@ const SourceTensor &requireFactor(const SafetensorsCheckpoint &checkpoint, const
   return tensor;
 }
 
-gguf::Image planImage(const SafetensorsCheckpoint &checkpoint, const Qwen4ExpLayout &layout, uint32_t rank) {
+gguf::Image planImage(const SafetensorsCheckpoint &checkpoint, const QwenHybridLayout &layout, uint32_t rank) {
   const auto modules = loraProjectionInfo(checkpoint, layout, rank);
   const auto names = factors(checkpoint);
   gguf::ImageBuilder image("adapter.bin", 0, 0);
@@ -110,9 +113,9 @@ gguf::Image planImage(const SafetensorsCheckpoint &checkpoint, const Qwen4ExpLay
 } // namespace
 
 std::vector<LoraProjectionInfo> loraProjectionInfo(const SafetensorsCheckpoint &checkpoint,
-                                                  const Qwen4ExpLayout &layout, uint32_t rank) {
-  if (!rank || rank > 256 || layout.looped())
-    throw WeightStoreError("LoRA needs a rank from 1 to 256 and a Qwen4 target without a layer loop");
+                                                  const QwenHybridLayout &layout, uint32_t rank) {
+  if (!rank || rank > 256)
+    throw WeightStoreError("LoRA needs a rank from 1 to 256");
   std::vector<LoraProjectionInfo> result;
   for (const auto &[name, pair] : factors(checkpoint)) {
     auto module = projectionInfo(name, layout);
@@ -123,12 +126,12 @@ std::vector<LoraProjectionInfo> loraProjectionInfo(const SafetensorsCheckpoint &
   return result;
 }
 
-uint64_t loraImageBytes(const SafetensorsCheckpoint &checkpoint, const Qwen4ExpLayout &layout, uint32_t rank) {
+uint64_t loraImageBytes(const SafetensorsCheckpoint &checkpoint, const QwenHybridLayout &layout, uint32_t rank) {
   return planImage(checkpoint, layout, rank).bytes;
 }
 
-struct Qwen4LoraFiles::Planned final {
-  Planned(const std::filesystem::path &directory, const Qwen4ExpLayout &layout, uint32_t rank)
+struct MlxLoraFiles::Planned final {
+  Planned(const std::filesystem::path &directory, const QwenHybridLayout &layout, uint32_t rank)
       : configuration(directory / kLoraConfiguration), checkpoint(directory),
         modules(loraProjectionInfo(checkpoint, layout, rank)), image(planImage(checkpoint, layout, rank)) {}
   WeightSource configuration;
@@ -138,8 +141,8 @@ struct Qwen4LoraFiles::Planned final {
   void checkUnchanged() const { configuration.checkUnchanged(); checkpoint.checkUnchanged(); }
 };
 
-Qwen4LoraFiles::Qwen4LoraFiles(metal::MetalBackend &backend, WeightImages &images,
-                               const LoraAdapterInfo &adapter, const Qwen4ExpLayout &layout)
+MlxLoraFiles::MlxLoraFiles(metal::MetalBackend &backend, WeightImages &images,
+                               const LoraAdapterInfo &adapter, const QwenHybridLayout &layout)
     : backend_(backend), images_(images), info_(adapter),
       planned_(std::make_shared<Planned>(adapter.directory, layout, adapter.rank)) {
   if (planned_->configuration.identity() != adapter.configIdentity || planned_->image.bytes != adapter.imageBytes ||
@@ -151,7 +154,8 @@ Qwen4LoraFiles::Qwen4LoraFiles(metal::MetalBackend &backend, WeightImages &image
   planned_->checkUnchanged();
 }
 
-void Qwen4LoraFiles::apply(Qwen4ExpWeights &weights) {
+template <class Weights>
+void MlxLoraFiles::apply(Weights &weights) {
   WeightFile file = loadImage(backend_, images_, "lora/", {planned_, &planned_->image},
                               [planned = planned_] { planned->checkUnchanged(); });
   for (const auto &module : planned_->modules) {
@@ -179,5 +183,8 @@ void Qwen4LoraFiles::apply(Qwen4ExpWeights &weights) {
   file.finish();
   weights.files.push_back(file.record());
 }
+
+template void MlxLoraFiles::apply(Qwen3_8Weights &);
+template void MlxLoraFiles::apply(Qwen4ExpWeights &);
 
 } // namespace splash::model

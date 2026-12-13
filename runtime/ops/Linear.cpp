@@ -327,9 +327,10 @@ PreparedInput Linear::addPlan(metal::CommandGraph &graph, LinearBuffers b, const
   requireLeadingInputs(selected, p);
   if (gate) requireLeadingInputs(selected, *gate);
   if ((p.lowRank || (gate && gate->lowRank)) &&
-      (w.epilogue != LinearEpilogue::None || selected.destination() != FloatOutput::BFloat16 ||
+      ((w.epilogue != LinearEpilogue::None && w.epilogue != LinearEpilogue::Residual) ||
+       selected.destination() != FloatOutput::BFloat16 ||
        n != p.outputSize || k != p.inputSize))
-    throw std::invalid_argument("factorized LoRA supports a full plain BF16 projection output only");
+    throw std::invalid_argument("factorized LoRA requires a full BF16 projection with an optional residual");
   const uint64_t rows = selected.storageRows();
   requireBytes(b.input, rows * k * 2, "projection input");
   if (w.epilogue == LinearEpilogue::HyperMix) {
@@ -346,8 +347,17 @@ PreparedInput Linear::addPlan(metal::CommandGraph &graph, LinearBuffers b, const
   requireBytes(b.scratch.partials, scratch.partials, "projection partials");
   requireBytes(b.scratch.counters, scratch.counters, "projection counters");
   if (p.rotation) requireBytes(b.scratch.rotated, rotatedBytes(k, rows), "projection rotated input");
-  addGguf(graph, b, p, selected, gate);
-  addLowRank(graph, b.input, b.output, b.scratch.loraDown, p, w.rows);
+  if (p.lowRank && w.epilogue == LinearEpilogue::Residual) {
+    // MLX rounds the base and adapter sum before adding the residual.
+    const LinearPlan plain({w.matrix, w.rows, LinearEpilogue::None}, selected.configuration());
+    const auto residual = b.residual;
+    b.residual = {};
+    addGguf(graph, b, p, plain, nullptr);
+    addLowRank(graph, b.input, b.output, b.scratch.loraDown, p, w.rows, residual);
+  } else {
+    addGguf(graph, b, p, selected, gate);
+    if (p.lowRank) addLowRank(graph, b.input, b.output, b.scratch.loraDown, p, w.rows);
+  }
   // A rotated projection's plan prepares its table, if any, from the rotated
   // rows, which no other plan reads. The int8 prefill tile leaves its codes
   // and scales of the input in the table, for a next plan over the same rows.
