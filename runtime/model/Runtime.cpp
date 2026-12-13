@@ -851,6 +851,18 @@ struct Runtime::Impl {
         aneFfn(value.aneFfn), blockCache(value.blockCache), historyStream(value.historyStream),
         limits(splash::model::commandLimits(geometry, aneFfn ? aneFfn->minimumRows() : 0)) {
     burstEdit = value.burstEdit;
+    if (const auto &adapter = model.descriptor.loraAdapter) {
+      if (std::none_of(geometry.target.decodeProjections.begin(), geometry.target.decodeProjections.end(),
+                       [](const ops::ProjectionShape &shape) { return shape.lowRankRank != 0; }))
+        throw std::invalid_argument("LoRA descriptor has no applied target projection factors");
+      counters.loraApplied = true;
+      counters.loraModules = adapter->moduleCount;
+      counters.loraRank = adapter->rank;
+      counters.loraScale = adapter->scale;
+      counters.loraBytes = adapter->imageBytes;
+      counters.loraPath = adapter->directory.string();
+      counters.loraWeightsDigest = adapter->weightsDigest;
+    }
     if (states.layout() != model.stateLayout(states.layout().target.format, states.layout().target.cachedCodes) ||
         kvPages.layout() != model.targetKvLayout(kvPages.layout().format) || !blockCache != !historyStream) {
       throw std::invalid_argument(
@@ -4670,6 +4682,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
     impl_->encodeDraftBatchGraph(draft, entries, {logicalPositions.data(), width}, {depths.data(), width},
                                  std::span(proposals).first(width), step, choice.floor, layers);
     impl_->recordGraph(Impl::GraphSite::DecodeDraft, draft);
+    if (layers == Impl::DraftLayers::RanAhead)
+      ++impl_->counters.draftAheadCycles;
   }
   std::shared_ptr<SpilledKvReads> reads = impl_->decodeReads(items);
   // The weights it reads on demand and the spilled K/V its reads bring.

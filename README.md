@@ -12,6 +12,8 @@ decoding, specialized Metal kernels, and automatic memory planning, with
 vision, tool calling, and a built-in chat page.
 It reuses cached prefixes and batches concurrent requests automatically.
 
+This fork supports [Songe MLX LoRA, Burst and Draft Ahead](docs/lora-burst.md) with Qwen4.
+
 ## Quick start
 
 [Download the Splash desktop app](https://github.com/incoai/splash/releases/latest/download/Splash.dmg)

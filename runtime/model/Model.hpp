@@ -932,6 +932,12 @@ struct ModelTelemetry final {
   uint64_t burstProposedTokens = 0;
   uint64_t burstAcceptedTokens = 0;
   uint64_t burstRejectedCycles = 0;
+  bool loraApplied = false;
+  uint32_t loraModules = 0, loraRank = 0;
+  float loraScale = 0.0F;
+  uint64_t draftAheadCycles = 0;
+  uint64_t loraBytes = 0;
+  std::string loraPath, loraWeightsDigest;
   double lastConstrainedTargetForwardGpuSeconds = 0.0;
   double totalConstrainedTargetForwardGpuSeconds = 0.0;
   double lastConstrainedMaskWaitSeconds = 0.0;

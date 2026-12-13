@@ -59,29 +59,19 @@ struct NativeArguments final {
   // --cached-states exact: cached states keep stateFormat, not codes.
   bool exactCachedStates = false;
   double decodeShare = EngineConfig{}.decodeShare;
-  // --gpu-share PERCENT: the share of the time the engine keeps the GPU at
-  // work from Ready on (NativeLoopConfig::gpuSharePercent).
+  // --gpu-share PERCENT limits GPU duty from Ready onward.
   uint32_t gpuSharePercent = 100;
   uint32_t maxImagePatches = ops::kMaximumImagePatches;
   // --idle-release SECONDS|off, infinite for off.
   double idleReleaseSeconds = RuntimeResourcesConfig{}.idleReleaseSeconds;
-  // --idle-sleep prevent|allow: whether the engine keeps the Mac from sleeping
-  // automatically while it holds a request.
+  // --idle-sleep prevent|allow controls automatic sleep during requests.
   bool preventIdleSleep = true;
-  // --ane on|off: whether a dense target's prefill FFN may split with the
-  // Neural Engine when that is faster (splash serve --disable-ane turns it
-  // off).
+  // --ane on|off allows a faster dense prefill FFN split with the Neural Engine.
   bool neuralEngine = true;
-  // --ane-calibration again: the split's start calibrates again instead of
-  // taking this Mac's record (splash serve --recalibrate-ane,
-  // AneFfnSetting::recalibrate).
+  // --ane-calibration again remeasures the split on this Mac.
   bool recalibrateAne = false;
-  // --ple-memory BYTES|auto|off and --expert-memory BYTES|auto|off: a
-  // target's per-layer embedding (PLE) table through a row cache of BYTES and
-  // a MoE target's routed experts through a store of BYTES, which
-  // stream the rest from the SSD, as the memory planner decides (auto,
-  // without the option) or loaded whole (off)
-  // (RuntimeResourcesConfig::pleMemory, expertMemory).
+  // --ple-memory and --expert-memory take a row or expert cache size in bytes
+  // (stream the rest from SSD), auto (planner default), or off (load whole).
   StreamedSetting pleMemory;
   StreamedSetting expertMemory;
   // --ple-file-cache on|off|auto (RuntimeResourcesConfig::pleFileCache).
@@ -89,20 +79,16 @@ struct NativeArguments final {
   // --sparse-kv-memory BYTES|auto: the target of a block-sparse target's hot
   // block cache; none, auto, its floor (RuntimeResourcesConfig::sparseKvMemory).
   std::optional<uint64_t> sparseKvMemory;
-  // --kv-spill always: every request of a target that can spill keeps its
-  // KV on the SSD cache, for validation; without it, the requests memory
-  // cannot hold (EngineSpillConfig::always).
+  // --kv-spill always spills all eligible requests for validation.
+  // Normally only requests beyond memory capacity spill.
   bool kvSpillAlways = false;
-  // --verify-rows auto|all: the rows of the draft's block a decode
-  // cycle verifies (RuntimeResourcesConfig::verifyRows).
+  // --verify-rows auto|all selects draft rows verified per cycle.
   model::VerifyRows verifyRows = model::VerifyRows::Auto;
   bool burstEdit = false;
   // --max-concurrent-requests REQUESTS: the lanes the runtime runs, 1 to
   // ExecutionLimits::maximumBatchWidth (RuntimeResourcesConfig::lanes).
   uint32_t lanes = model::ExecutionLimits::defaultLanes;
-  // --activations auto|bf16: whether activations may round to int8 where
-  // an int8-activation path takes them; none where it is not given
-  // (RuntimeResourcesConfig::int8Activations).
+  // --activations auto|bf16 permits or disables supported int8 rounding.
   std::optional<ops::Int8Activations> int8Activations;
   // --weights original|auto: whether the target's 16-bit projections load as
   // Q8_0 or as their files store them (RuntimeResourcesConfig::weights).
