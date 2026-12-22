@@ -1788,21 +1788,22 @@ void testMlxLoraAdapter(const std::filesystem::path &fixtures) {
           "LoRA changed the target layout or did not bind all original factors");
   const model::SafetensorsCheckpoint checkpoint(adapter.path());
   const auto projections = model::loraProjectionInfo(checkpoint, model::kQwen4_35BLayout, 2);
-  const auto position = [&](std::string_view name, uint32_t offset, uint32_t inputs, uint32_t outputs, bool output) {
+  const auto position = [&](std::string_view name, uint32_t offset, uint32_t inputs, uint32_t outputs,
+                            model::LoraTargetKind targetKind) {
     const auto found = std::ranges::find(projections, name, &model::LoraProjectionInfo::module);
     require(found != projections.end() && found->outputOffset == offset && found->inputs == inputs &&
-                found->outputs == outputs && found->mixerOutput == output,
+                found->outputs == outputs && found->targetKind == targetKind,
             "LoRA mapped another source's fused mixer columns: " + std::string(name));
   };
-  position("model.layers.0.linear_attn.in_proj_qkv", 0, 2048, 8192, false);
-  position("model.layers.0.linear_attn.in_proj_z", 8192, 2048, 4096, false);
-  position("model.layers.0.linear_attn.in_proj_b", 12288, 2048, 32, false);
-  position("model.layers.0.linear_attn.in_proj_a", 12320, 2048, 32, false);
-  position("model.layers.0.linear_attn.out_proj", 0, 4096, 2048, true);
-  position("model.layers.3.self_attn.q_proj", 0, 2048, 8192, false);
-  position("model.layers.3.self_attn.k_proj", 8192, 2048, 512, false);
-  position("model.layers.3.self_attn.v_proj", 8704, 2048, 512, false);
-  position("model.layers.3.self_attn.o_proj", 0, 4096, 2048, true);
+  position("model.layers.0.linear_attn.in_proj_qkv", 0, 2048, 8192, model::LoraTargetKind::MixerInput);
+  position("model.layers.0.linear_attn.in_proj_z", 8192, 2048, 4096, model::LoraTargetKind::MixerInput);
+  position("model.layers.0.linear_attn.in_proj_b", 12288, 2048, 32, model::LoraTargetKind::MixerInput);
+  position("model.layers.0.linear_attn.in_proj_a", 12320, 2048, 32, model::LoraTargetKind::MixerInput);
+  position("model.layers.0.linear_attn.out_proj", 0, 4096, 2048, model::LoraTargetKind::MixerOutput);
+  position("model.layers.3.self_attn.q_proj", 0, 2048, 8192, model::LoraTargetKind::MixerInput);
+  position("model.layers.3.self_attn.k_proj", 8192, 2048, 512, model::LoraTargetKind::MixerInput);
+  position("model.layers.3.self_attn.v_proj", 8704, 2048, 512, model::LoraTargetKind::MixerInput);
+  position("model.layers.3.self_attn.o_proj", 0, 4096, 2048, model::LoraTargetKind::MixerOutput);
   rejects([&] { static_cast<void>(model::withLoraAdapter(adapted, adapter.path())); }, "without another adapter",
           "another adapter was silently stacked on LoRA");
   auto invalid = adapted;
@@ -1853,6 +1854,49 @@ void testMlxLoraAdapter(const std::filesystem::path &fixtures) {
   const auto learned = model::withLoraAdapter(dense, adapter.path());
   require(learned.valid() && learned.loraAdapter && learned.loraAdapter->moduleCount == 4 &&
               learned.sourceIdentity != dense.sourceIdentity, "Qwen3.8 did not attach the original MLX adapter");
+
+  tensors.clear();
+  add("model.language_model.layers.0.self_attn.q_proj", 2304, 3072);
+  add("model.language_model.layers.0.self_attn.gate_proj", 2304, 3072);
+  add("model.language_model.layers.0.self_attn.k_proj", 2304, 1024);
+  add("model.language_model.layers.0.self_attn.v_proj", 2304, 1024);
+  add("model.language_model.layers.23.self_attn.o_proj", 3072, 2304);
+  write();
+  const auto inkling = inspect(mlxModel(fixtures, "inkling-2-mini"));
+  const auto inklingAdapted = model::withLoraAdapter(inkling, adapter.path());
+  require(inklingAdapted.valid() && inklingAdapted.loraAdapter && inklingAdapted.loraAdapter->moduleCount == 5 &&
+              inklingAdapted.loraAdapter->imageBytes > 0 && inklingAdapted.sourceIdentity != inkling.sourceIdentity &&
+              inklingAdapted.target == inkling.target && inklingAdapted.targetKvLayout == inkling.targetKvLayout &&
+              inklingAdapted.stateLayout == inkling.stateLayout,
+          "Inkling-2-Mini did not attach the original MLX adapter");
+  const model::SafetensorsCheckpoint inklingCheckpoint(adapter.path());
+  const auto inklingProjections = model::loraProjectionInfo(inklingCheckpoint, model::Inkling2LoopLayout{}, 2);
+  const auto inklingPos = [&](std::string_view name, uint32_t layer, uint32_t offset, uint32_t inputs,
+                              uint32_t outputs, model::LoraTargetKind targetKind) {
+    const auto found = std::ranges::find(inklingProjections, name, &model::LoraProjectionInfo::module);
+    require(found != inklingProjections.end() && found->layer == layer && found->outputOffset == offset &&
+                found->inputs == inputs && found->outputs == outputs && found->targetKind == targetKind,
+            "Inkling-2-Mini LoRA mapped unexpected target projection: " + std::string(name));
+  };
+  inklingPos("model.layers.0.self_attn.q_proj", 0, 0, 2304, 3072, model::LoraTargetKind::MixerInput);
+  inklingPos("model.layers.0.self_attn.gate_proj", 0, 3072, 2304, 3072, model::LoraTargetKind::MixerInput);
+  inklingPos("model.layers.0.self_attn.k_proj", 0, 0, 2304, 1024, model::LoraTargetKind::Key);
+  inklingPos("model.layers.0.self_attn.v_proj", 0, 0, 2304, 1024, model::LoraTargetKind::Value);
+  inklingPos("model.layers.23.self_attn.o_proj", 23, 0, 3072, 2304, model::LoraTargetKind::MixerOutput);
+  auto inklingGguf = inkling;
+  inklingGguf.targetSource = model::TargetSource::Gguf;
+  rejects([&] { static_cast<void>(model::withLoraAdapter(inklingGguf, adapter.path())); }, "Inkling-2-Mini",
+          "an Inkling-2-Mini GGUF base accepted an MLX LoRA adapter");
+  const auto inklingValid = tensors;
+  add("model.language_model.layers.24.self_attn.q_proj", 2304, 3072);
+  write();
+  rejects([&] { static_cast<void>(model::withLoraAdapter(inkling, adapter.path())); }, "invalid LoRA target layer",
+          "an Inkling-2-Mini LoRA past weightLayers=24 loaded");
+  tensors = inklingValid;
+  add("model.language_model.layers.0.mlp.gate_proj", 2304, 1152);
+  write();
+  rejects([&] { static_cast<void>(model::withLoraAdapter(inkling, adapter.path())); }, "unsupported LoRA projection",
+          "an unsupported Inkling-2-Mini projection loaded");
 }
 
 // A loop adapter over Qwen4-35B-A3B (withLoopAdapter): its layout runs 72

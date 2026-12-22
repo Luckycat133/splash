@@ -17,6 +17,7 @@
 
 namespace splash::model {
 
+struct Inkling2LoopLayout;
 struct QwenHybridLayout;
 
 inline constexpr std::string_view kLoraConfiguration = "adapter_config.json";
@@ -32,27 +33,39 @@ struct LoraAdapterInfo final {
   std::array<int64_t, 5> configIdentity{}, weightsIdentity{};
 };
 
-// The source module's output columns in a fused mixer projection, or the
-// mixer's output projection. Safetensors Qwen keeps all rows and GDN value
-// heads in their original order (SafetensorsImage::mixer).
+enum class LoraTargetKind : uint8_t {
+  MixerInput,
+  MixerOutput,
+  Key,
+  Value,
+};
+
+// The source module's output columns in a fused mixer projection, or a
+// separate attention projection (o_proj, or Inkling2Loop k_proj / v_proj).
 struct LoraProjectionInfo final {
   std::string module;
   uint32_t layer = 0;
   uint32_t inputs = 0, outputs = 0, outputOffset = 0;
-  bool mixerOutput = false;
+  LoraTargetKind targetKind = LoraTargetKind::MixerInput;
 };
 
 // Metadata-only plan, which rejects every unsupported, unmatched, aliased or
 // incomplete tensor. A projection requires both original F32 factors.
 [[nodiscard]] std::vector<LoraProjectionInfo> loraProjectionInfo(
     const SafetensorsCheckpoint &checkpoint, const QwenHybridLayout &layout, uint32_t rank);
+[[nodiscard]] std::vector<LoraProjectionInfo> loraProjectionInfo(
+    const SafetensorsCheckpoint &checkpoint, const Inkling2LoopLayout &layout, uint32_t rank);
 [[nodiscard]] uint64_t loraImageBytes(const SafetensorsCheckpoint &checkpoint,
                                       const QwenHybridLayout &layout, uint32_t rank);
+[[nodiscard]] uint64_t loraImageBytes(const SafetensorsCheckpoint &checkpoint,
+                                      const Inkling2LoopLayout &layout, uint32_t rank);
 
 class MlxLoraFiles final {
 public:
   MlxLoraFiles(metal::MetalBackend &backend, WeightImages &images,
-                 const LoraAdapterInfo &adapter, const QwenHybridLayout &layout);
+               const LoraAdapterInfo &adapter, const QwenHybridLayout &layout);
+  MlxLoraFiles(metal::MetalBackend &backend, WeightImages &images,
+               const LoraAdapterInfo &adapter, const Inkling2LoopLayout &layout);
   // Attach every validated factor and include its image in target files,
   // whose memory and identity the normal runtime owns and accounts.
   template <class Weights> void apply(Weights &weights);

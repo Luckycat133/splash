@@ -64,9 +64,12 @@ TargetWeights readTarget(metal::MetalBackend &backend, const FlintLayout &layout
   return loadFlintWeights(backend, layout, files);
 }
 
-TargetWeights readTarget(metal::MetalBackend &backend, const Inkling2LoopLayout &layout,
-                         const QwenTargetFiles &files) {
-  return loadInkling2LoopWeights(backend, layout, files);
+TargetWeights readTarget(metal::MetalBackend &backend, WeightImages &images, const ModelDescriptor &descriptor,
+                         const Inkling2LoopLayout &layout, const QwenTargetFiles &files) {
+  auto weights = loadInkling2LoopWeights(backend, layout, files);
+  if (descriptor.loraAdapter)
+    MlxLoraFiles(backend, images, *descriptor.loraAdapter, layout).apply(weights);
+  return weights;
 }
 
 // A family's target, and a looped Qwen4's with its adapter.

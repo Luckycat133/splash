@@ -1371,17 +1371,18 @@ ModelDescriptor makeModelDescriptor(std::string name, TargetLayout target,
   return result;
 }
 
-static const QwenHybridLayout *mlxLoraTarget(const TargetLayout &target) noexcept {
-  if (const auto *dense = std::get_if<Qwen3_8Layout>(&target)) return dense;
+static bool supportsMlxLora(const TargetLayout &target) noexcept {
+  if (std::holds_alternative<Qwen3_8Layout>(target) || std::holds_alternative<Inkling2LoopLayout>(target))
+    return true;
   const auto *qwen4 = std::get_if<Qwen4ExpLayout>(&target);
-  return qwen4 && qwen4->hyperConnected() && !qwen4->looped() ? qwen4 : nullptr;
+  return qwen4 && qwen4->hyperConnected() && !qwen4->looped();
 }
 
 bool ModelDescriptor::valid() const noexcept {
   // A loop adapter's folder exactly with a looped target (withLoopAdapter).
   const auto *qwen4 = std::get_if<Qwen4ExpLayout>(&target);
   if (loopAdapter.has_value() != (qwen4 && qwen4->looped())) return false;
-  if (loraAdapter && (lora || !mlxLoraTarget(target) || targetSource != TargetSource::Safetensors ||
+  if (loraAdapter && (lora || !supportsMlxLora(target) || targetSource != TargetSource::Safetensors ||
                       !loraAdapter->rank || loraAdapter->rank > 256 || !std::isfinite(loraAdapter->scale) ||
                       !loraAdapter->moduleCount || !loraAdapter->imageBytes || loraAdapter->directory.empty() ||
                       loraAdapter->configDigest.empty() || loraAdapter->weightsDigest.empty()))
@@ -1493,10 +1494,10 @@ ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::pa
 
 ModelDescriptor withLoraAdapter(ModelDescriptor model, const std::filesystem::path &adapter) {
   @autoreleasepool {
-    const auto *target = mlxLoraTarget(model.target);
-    if (!target || model.loopAdapter || model.lora || model.loraAdapter ||
+    if (!supportsMlxLora(model.target) || model.loopAdapter || model.lora || model.loraAdapter ||
         model.targetSource != TargetSource::Safetensors)
-      throw std::invalid_argument("MLX LoRA requires an unlooped safetensors Qwen4 or Qwen3.8-27B target without another adapter");
+      throw std::invalid_argument(
+          "MLX LoRA requires an unlooped safetensors Qwen4, Qwen3.8-27B, or Inkling-2-Mini target without another adapter");
     LoraAdapterInfo info;
     info.directory = std::filesystem::canonical(adapter);
     WeightSource configuration(info.directory / kLoraConfiguration);
@@ -1513,12 +1514,22 @@ ModelDescriptor withLoraAdapter(ModelDescriptor model, const std::filesystem::pa
       throw std::invalid_argument("LoRA needs a rank from 1 to 256 and a finite float scale");
     info.scale = static_cast<float>(scale);
     const SafetensorsCheckpoint checkpoint(info.directory);
-    const auto projections = loraProjectionInfo(checkpoint, *target, info.rank);
+    std::vector<LoraProjectionInfo> projections;
+    uint64_t imageBytes = 0;
+    if (const auto *inkling = std::get_if<Inkling2LoopLayout>(&model.target)) {
+      projections = loraProjectionInfo(checkpoint, *inkling, info.rank);
+      imageBytes = loraImageBytes(checkpoint, *inkling, info.rank);
+    } else {
+      const QwenHybridLayout *hybrid = std::get_if<Qwen3_8Layout>(&model.target);
+      if (!hybrid) hybrid = std::get_if<Qwen4ExpLayout>(&model.target);
+      projections = loraProjectionInfo(checkpoint, *hybrid, info.rank);
+      imageBytes = loraImageBytes(checkpoint, *hybrid, info.rank);
+    }
     for (const std::string &name : checkpoint.names(""))
       if (checkpoint.require(name).file->identity() != weights.identity())
         throw std::invalid_argument("LoRA factors must all belong to adapters.safetensors");
     info.moduleCount = static_cast<uint32_t>(projections.size());
-    info.imageBytes = loraImageBytes(checkpoint, *target, info.rank);
+    info.imageBytes = imageBytes;
     info.weightsDigest = fileDigest(info.directory / kLoraWeights, "LoRA weights");
     configuration.checkUnchanged();
     weights.checkUnchanged();

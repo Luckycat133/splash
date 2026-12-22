@@ -2,6 +2,7 @@
 
 #include "model/GgufFile.hpp"
 #include "model/GgufPreparation.hpp"
+#include "model/Inkling2Loop.hpp"
 #include "model/Qwen3_8.hpp"
 #include "model/Qwen4Exp.hpp"
 
@@ -22,29 +23,35 @@ std::string normalizedModule(std::string name) {
   else if (name.starts_with("model.language_model.layers."))
     name.erase(std::string_view("model.").size(), std::string_view("language_model.").size());
   if (!name.starts_with("model.layers."))
-    throw WeightStoreError("LoRA module must name a Qwen target layer: " + name);
+    throw WeightStoreError("LoRA module must name a supported target layer: " + name);
   return name;
 }
 
-LoraProjectionInfo projectionInfo(std::string name, const QwenHybridLayout &layout) {
-  const std::string module = normalizedModule(std::move(name));
-  const std::string_view suffix = std::string_view(module).substr(std::string_view("model.layers.").size());
+std::pair<uint32_t, std::string_view> parseLayerProjection(std::string_view module, uint32_t layerCount) {
+  const std::string_view suffix = module.substr(std::string_view("model.layers.").size());
   const size_t dot = suffix.find('.');
   uint32_t layer = 0;
   if (dot == std::string_view::npos || dot == 0 ||
       std::from_chars(suffix.data(), suffix.data() + dot, layer).ec != std::errc{} ||
-      std::to_string(layer) != suffix.substr(0, dot) || layer >= layout.layers)
-    throw WeightStoreError("invalid LoRA target layer: " + module);
-  const std::string_view projection = suffix.substr(dot + 1);
+      std::to_string(layer) != suffix.substr(0, dot) || layer >= layerCount)
+    throw WeightStoreError("invalid LoRA target layer: " + std::string(module));
+  return {layer, suffix.substr(dot + 1)};
+}
+
+LoraProjectionInfo projectionInfo(std::string name, const QwenHybridLayout &layout) {
+  const std::string module = normalizedModule(std::move(name));
+  const auto [layer, projection] = parseLayerProjection(module, layout.layers);
   const uint32_t hidden = layout.hiddenSize, width = layout.attentionWidth;
-  LoraProjectionInfo result{module, layer, hidden, 0, 0, false};
+  LoraProjectionInfo result{module, layer, hidden, 0, 0, LoraTargetKind::MixerInput};
   if (layout.isFullAttentionLayer(layer)) {
     const uint32_t query = (layout.attentionGate ? 2 : 1) * width;
     const uint32_t kv = layout.attentionKvHeads * layout.attentionHeadDimension;
     if (projection == "self_attn.q_proj") result.outputs = query;
     else if (projection == "self_attn.k_proj") { result.outputs = kv; result.outputOffset = query; }
     else if (projection == "self_attn.v_proj") { result.outputs = kv; result.outputOffset = query + kv; }
-    else if (projection == "self_attn.o_proj") { result.inputs = width; result.outputs = hidden; result.mixerOutput = true; }
+    else if (projection == "self_attn.o_proj") {
+      result.inputs = width; result.outputs = hidden; result.targetKind = LoraTargetKind::MixerOutput;
+    }
   } else {
     if (projection == "linear_attn.in_proj_qkv") result.outputs = layout.convolutionDimension;
     else if (projection == "linear_attn.in_proj_z") {
@@ -55,14 +62,45 @@ LoraProjectionInfo projectionInfo(std::string name, const QwenHybridLayout &layo
       result.outputs = layout.gdnValueHeads;
       result.outputOffset = layout.convolutionDimension + width + layout.gdnValueHeads;
     } else if (projection == "linear_attn.out_proj") {
-      result.inputs = width; result.outputs = hidden; result.mixerOutput = true;
+      result.inputs = width; result.outputs = hidden; result.targetKind = LoraTargetKind::MixerOutput;
     }
   }
   if (!result.outputs) throw WeightStoreError("unsupported LoRA projection: " + module);
-  const uint32_t output = result.mixerOutput ? hidden
+  const uint32_t output = result.targetKind == LoraTargetKind::MixerOutput ? hidden
       : layout.isFullAttentionLayer(layer) ? layout.packedFullWidth : layout.packedGdnWidth;
   if (result.outputOffset > output || result.outputs > output - result.outputOffset)
     throw WeightStoreError("LoRA projection exceeds the target's fused columns: " + module);
+  return result;
+}
+
+LoraProjectionInfo projectionInfo(std::string name, const Inkling2LoopLayout &layout) {
+  const std::string module = normalizedModule(std::move(name));
+  const auto [layer, projection] = parseLayerProjection(module, layout.weightLayers);
+  const uint32_t hidden = layout.hiddenSize, width = layout.attentionWidth, kv = layout.kvWidth();
+  LoraProjectionInfo result{module, layer, hidden, 0, 0, LoraTargetKind::MixerInput};
+  uint32_t targetOutput = layout.queryProjectionWidth();
+  if (projection == "self_attn.q_proj") {
+    result.outputs = width;
+  } else if (projection == "self_attn.gate_proj") {
+    result.outputs = width;
+    result.outputOffset = width;
+  } else if (projection == "self_attn.k_proj") {
+    result.outputs = kv;
+    result.targetKind = LoraTargetKind::Key;
+    targetOutput = kv;
+  } else if (projection == "self_attn.v_proj") {
+    result.outputs = kv;
+    result.targetKind = LoraTargetKind::Value;
+    targetOutput = kv;
+  } else if (projection == "self_attn.o_proj") {
+    result.inputs = width;
+    result.outputs = hidden;
+    result.targetKind = LoraTargetKind::MixerOutput;
+    targetOutput = hidden;
+  }
+  if (!result.outputs) throw WeightStoreError("unsupported LoRA projection: " + module);
+  if (result.outputOffset > targetOutput || result.outputs > targetOutput - result.outputOffset)
+    throw WeightStoreError("LoRA projection exceeds the target's columns: " + module);
   return result;
 }
 
@@ -92,8 +130,24 @@ const SourceTensor &requireFactor(const SafetensorsCheckpoint &checkpoint, const
   return tensor;
 }
 
-gguf::Image planImage(const SafetensorsCheckpoint &checkpoint, const QwenHybridLayout &layout, uint32_t rank) {
-  const auto modules = loraProjectionInfo(checkpoint, layout, rank);
+template <class Layout>
+std::vector<LoraProjectionInfo> planProjections(const SafetensorsCheckpoint &checkpoint,
+                                                const Layout &layout, uint32_t rank) {
+  if (!rank || rank > 256)
+    throw WeightStoreError("LoRA needs a rank from 1 to 256");
+  std::vector<LoraProjectionInfo> result;
+  for (const auto &[name, pair] : factors(checkpoint)) {
+    auto module = projectionInfo(name, layout);
+    static_cast<void>(requireFactor(checkpoint, pair.a, {module.inputs, rank}));
+    static_cast<void>(requireFactor(checkpoint, pair.b, {rank, module.outputs}));
+    result.push_back(std::move(module));
+  }
+  return result;
+}
+
+template <class Layout>
+gguf::Image planImage(const SafetensorsCheckpoint &checkpoint, const Layout &layout, uint32_t rank) {
+  const auto modules = planProjections(checkpoint, layout, rank);
   const auto names = factors(checkpoint);
   gguf::ImageBuilder image("adapter.bin", 0, 0);
   const auto transpose = [&](const std::string &name, uint32_t outputs, uint32_t inputs) {
@@ -113,27 +167,28 @@ gguf::Image planImage(const SafetensorsCheckpoint &checkpoint, const QwenHybridL
 } // namespace
 
 std::vector<LoraProjectionInfo> loraProjectionInfo(const SafetensorsCheckpoint &checkpoint,
-                                                  const QwenHybridLayout &layout, uint32_t rank) {
-  if (!rank || rank > 256)
-    throw WeightStoreError("LoRA needs a rank from 1 to 256");
-  std::vector<LoraProjectionInfo> result;
-  for (const auto &[name, pair] : factors(checkpoint)) {
-    auto module = projectionInfo(name, layout);
-    static_cast<void>(requireFactor(checkpoint, pair.a, {module.inputs, rank}));
-    static_cast<void>(requireFactor(checkpoint, pair.b, {rank, module.outputs}));
-    result.push_back(std::move(module));
-  }
-  return result;
+                                                   const QwenHybridLayout &layout, uint32_t rank) {
+  return planProjections(checkpoint, layout, rank);
+}
+
+std::vector<LoraProjectionInfo> loraProjectionInfo(const SafetensorsCheckpoint &checkpoint,
+                                                   const Inkling2LoopLayout &layout, uint32_t rank) {
+  return planProjections(checkpoint, layout, rank);
 }
 
 uint64_t loraImageBytes(const SafetensorsCheckpoint &checkpoint, const QwenHybridLayout &layout, uint32_t rank) {
   return planImage(checkpoint, layout, rank).bytes;
 }
 
+uint64_t loraImageBytes(const SafetensorsCheckpoint &checkpoint, const Inkling2LoopLayout &layout, uint32_t rank) {
+  return planImage(checkpoint, layout, rank).bytes;
+}
+
 struct MlxLoraFiles::Planned final {
-  Planned(const std::filesystem::path &directory, const QwenHybridLayout &layout, uint32_t rank)
+  template <class Layout>
+  Planned(const std::filesystem::path &directory, const Layout &layout, uint32_t rank)
       : configuration(directory / kLoraConfiguration), checkpoint(directory),
-        modules(loraProjectionInfo(checkpoint, layout, rank)), image(planImage(checkpoint, layout, rank)) {}
+        modules(planProjections(checkpoint, layout, rank)), image(planImage(checkpoint, layout, rank)) {}
   WeightSource configuration;
   SafetensorsCheckpoint checkpoint;
   std::vector<LoraProjectionInfo> modules;
@@ -141,17 +196,35 @@ struct MlxLoraFiles::Planned final {
   void checkUnchanged() const { configuration.checkUnchanged(); checkpoint.checkUnchanged(); }
 };
 
+namespace {
+
+void verifyPlannedAdapter(const LoraAdapterInfo &adapter, const WeightSource &configuration,
+                          const SafetensorsCheckpoint &checkpoint, const std::vector<LoraProjectionInfo> &modules,
+                          const gguf::Image &image) {
+  if (configuration.identity() != adapter.configIdentity || image.bytes != adapter.imageBytes ||
+      modules.size() != adapter.moduleCount || !std::isfinite(adapter.scale))
+    throw WeightStoreError("LoRA configuration changed after model inspection");
+  for (const std::string &name : checkpoint.names(""))
+    if (checkpoint.require(name).file->identity() != adapter.weightsIdentity)
+      throw WeightStoreError("LoRA weights changed after model inspection");
+  configuration.checkUnchanged();
+  checkpoint.checkUnchanged();
+}
+
+} // namespace
+
 MlxLoraFiles::MlxLoraFiles(metal::MetalBackend &backend, WeightImages &images,
-                               const LoraAdapterInfo &adapter, const QwenHybridLayout &layout)
+                           const LoraAdapterInfo &adapter, const QwenHybridLayout &layout)
     : backend_(backend), images_(images), info_(adapter),
       planned_(std::make_shared<Planned>(adapter.directory, layout, adapter.rank)) {
-  if (planned_->configuration.identity() != adapter.configIdentity || planned_->image.bytes != adapter.imageBytes ||
-      planned_->modules.size() != adapter.moduleCount || !std::isfinite(adapter.scale))
-    throw WeightStoreError("LoRA configuration changed after model inspection");
-  for (const std::string &name : planned_->checkpoint.names(""))
-    if (planned_->checkpoint.require(name).file->identity() != adapter.weightsIdentity)
-      throw WeightStoreError("LoRA weights changed after model inspection");
-  planned_->checkUnchanged();
+  verifyPlannedAdapter(adapter, planned_->configuration, planned_->checkpoint, planned_->modules, planned_->image);
+}
+
+MlxLoraFiles::MlxLoraFiles(metal::MetalBackend &backend, WeightImages &images,
+                           const LoraAdapterInfo &adapter, const Inkling2LoopLayout &layout)
+    : backend_(backend), images_(images), info_(adapter),
+      planned_(std::make_shared<Planned>(adapter.directory, layout, adapter.rank)) {
+  verifyPlannedAdapter(adapter, planned_->configuration, planned_->checkpoint, planned_->modules, planned_->image);
 }
 
 template <class Weights>
@@ -161,13 +234,25 @@ void MlxLoraFiles::apply(Weights &weights) {
   for (const auto &module : planned_->modules) {
     if (module.layer >= weights.layers.size()) throw WeightStoreError("LoRA layer is absent from the loaded target");
     auto &mixer = weights.layers[module.layer].mixer;
-    ops::Projection &projection = std::visit([&](auto &value) -> ops::Projection & {
-      using Mixer = std::decay_t<decltype(value)>;
-      if constexpr (std::is_same_v<Mixer, QwenGdnWeights>)
-        if (value.outputHeadOrder != ops::GdnHeadOrder::Grouped)
-          throw WeightStoreError("MLX LoRA requires the original grouped GDN value heads");
-      return module.mixerOutput ? value.outputProjection : value.inputProjection;
-    }, mixer);
+    ops::Projection &projection = [&]() -> ops::Projection & {
+      if constexpr (std::is_same_v<Weights, Inkling2LoopWeights>) {
+        switch (module.targetKind) {
+          case LoraTargetKind::MixerInput: return mixer.inputProjection;
+          case LoraTargetKind::MixerOutput: return mixer.outputProjection;
+          case LoraTargetKind::Key: return mixer.key;
+          case LoraTargetKind::Value: return mixer.value;
+        }
+        throw WeightStoreError("unsupported Inkling-2 LoRA target kind: " + module.module);
+      } else {
+        return std::visit([&](auto &value) -> ops::Projection & {
+          using Mixer = std::decay_t<decltype(value)>;
+          if constexpr (std::is_same_v<Mixer, QwenGdnWeights>)
+            if (value.outputHeadOrder != ops::GdnHeadOrder::Grouped)
+              throw WeightStoreError("MLX LoRA requires the original grouped GDN value heads");
+          return module.targetKind == LoraTargetKind::MixerOutput ? value.outputProjection : value.inputProjection;
+        }, mixer);
+      }
+    }();
     if (projection.inputSize != module.inputs || module.outputOffset + module.outputs > projection.outputSize)
       throw WeightStoreError("LoRA projection does not fit the loaded target: " + module.module);
     const auto down = readFloatSegment(file, "lora-down");
@@ -184,6 +269,7 @@ void MlxLoraFiles::apply(Weights &weights) {
   weights.files.push_back(file.record());
 }
 
+template void MlxLoraFiles::apply(Inkling2LoopWeights &);
 template void MlxLoraFiles::apply(Qwen3_8Weights &);
 template void MlxLoraFiles::apply(Qwen4ExpWeights &);
 
